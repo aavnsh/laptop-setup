@@ -1,118 +1,136 @@
 {{ if eq .chezmoi.os "darwin" -}}
+# ==============================================================================
+# Taps (Third-Party Repositories)
+# ==============================================================================
 tap "anomalyco/tap"
-tap "supabase/tap"
-# Supabase CLI
-brew "supabase/tap/supabase", trusted: true
-# Incredibly fast JavaScript runtime, bundler, test runner, and package manager
-brew "bun"
-# Binary installation for rust projects
-brew "cargo-binstall"
-# Manage your dotfiles across multiple diverse machines, securely
-brew "chezmoi"
-# Dependency manager for Cocoa projects
-brew "cocoapods"
-# Speech synthesizer that supports more than hundred languages and accents
-brew "espeak-ng"
-# Simple, fast and user-friendly alternative to find
-brew "fd"
-# Play, record, convert, and stream select audio and video codecs
-brew "ffmpeg"
-# Command-line fuzzy finder written in Go
-brew "fzf"
-# GitHub command-line tool
-brew "gh"
-# Interpreter for PostScript and PDF
-brew "ghostscript"
-# Tool for glamorous shell scripts
-brew "gum"
-# Improved top (interactive process viewer)
-brew "htop"
-# Lightweight and flexible command-line JSON processor
-brew "jq"
-# Postgres C API library
-brew "libpq", link: true
-# Clone of ls with colorful output, file type icons, and more
-brew "lsd"
-# ls replacement
-brew "eza"
-
-# Tool for managing OCI containers and pods
-brew "podman"
-# Cross-shell prompt for astronauts
-brew "starship"
-# Extremely fast Python package installer and resolver, written in Rust
-brew "uv"
-# Enable Windows-like alt-tab
-cask "alt-tab"
-cask "font-fira-code-nerd-font"
-# Terminal emulator that uses platform-native UI and GPU acceleration
-cask "ghostty"
-brew "fish"
-# Replacement for Docker Desktop
-cask "orbstack"
-# Browse, manage, inspect containers and images
-cask "podman-desktop"
-# Move and resize windows using keyboard shortcuts or snap areas
-cask "rectangle"
-# System monitor for the menu bar
-cask "stats"
-# Multiplayer code editor
-cask "zed"
-go "cmd/go"
-go "cmd/gofmt"
-cargo "zellij"
-uv "graphifyy"
-uv "ruff"
-cask "raycast"
-cask "font-fira-code-nerd-font"
-cask "Antigravity"
-cask "zenmap"
-cask "itsycal"  # nice calendar status bar app
-
-# Once installed you will need to manually do these steps as
-# This version we got was unable to be opened as apple cached
-# its signature and we no manual resolution was availible
-# try later once cask version is updated (Jul 6 2026)
-# cask "stremio"
-
-cask "utm"  # virtual machine manager - did a force install manually once
-# cask "private-internet-access" # unable to make it work using cask
-# cask "scribus"  # Open source desktop publishing
-cask "imageoptim"
-cask "logseq"
-mas "Patterns", id: 429449079  # Paid app - 2.99 - for quick regex debugging
-# TODO
-#cask "libreoffice"
-#cask "visual-studio-code"
-cask "claude-code"
-cask "claude"
-# GUI to manage launchtl services.
-# Alt is Service Station that can be installed from app store
-cask "launchcontrol"
-brew "gpg2"
-brew "bat" # better than cat
-brew "aider" # aider.chat AI pair programming tool
-
-# cmux - multi agent terminal emulator
 tap "manaflow-ai/cmux"
-cask "cmux"
+tap "supabase/tap"
 
-brew "just" # manage project specific commands in .justfile
+# ==============================================================================
+# Shell & Terminal Environment
+# ==============================================================================
+brew "fish"                  # User-friendly command-line shell
+brew "starship"              # Customizable cross-shell prompt
+brew "atuin"                 # SQLite-backed shell history search
+brew "zoxide"                # Smarter cd command with directory learning
 
-cask "opensuperwhisper" # Voice Transcription app for mac
+# ==============================================================================
+# Modern CLI Utilities & Productivity
+# ==============================================================================
+brew "bat"                   # Enhanced cat clone with syntax highlighting
+brew "btop"                  # Resource monitor with clean visual UI
+brew "chezmoi"               # Secure dotfile manager
+brew "eza"                   # Modern replacement for ls
+brew "fd"                    # Fast, user-friendly find alternative
+brew "fzf"                   # Command-line fuzzy finder
+brew "gum"                   # Tool for interactive, styled shell scripts
+brew "htop"                  # Interactive process viewer
+brew "hyperfine"             # CLI benchmarking tool
+brew "jq"                    # Lightweight JSON processor
+brew "just"                  # Command runner for repo scripts (.justfile)
+brew "lsd"                   # Colorful ls replacement with file icons
+brew "pueue"                 # Task manager for background/sequential jobs
+brew "ripgrep"               # Fast line-oriented regex search tool (rg)
+brew "yazi"                  # Blazing-fast terminal file manager
 
-brew "gum" # glamorous shell scripts
+# ==============================================================================
+# Security, Encryption & Database Tools
+# ==============================================================================
+brew "age"                   # Simple, modern, secure file encryption
+brew "gpg2"                  # GNU Privacy Guard for signing/encrypting
+brew "libpq", link: true     # Postgres C API library & client tools
+brew "sops"                  # Editor for encrypted secrets (SOPS)
+brew "supabase/tap/supabase", trusted: true # Supabase CLI
+brew "bitwarden-cli"         # bitwarden cli
 
-brew "zoxide" # zoxide is a smarter cd command
-brew "atuin"  # Smarter shell history
-brew "yazi" # Terminal File Manager
-brew "ripgrep" #Ripgrep aka rg line-oriented search tool that recursively searches the current directory for a regex pattern
+# ==============================================================================
+# Languages, Runtimes & Package Managers
+# ==============================================================================
+brew "bun"                   # Fast JS runtime, bundler, and package manager
+brew "cargo-binstall"        # Fast binary installer for Cargo crates
+brew "cocoapods"             # Dependency manager for iOS/macOS Cocoa projects
+brew "uv"                    # Fast Python package installer and resolver
+brew "wasmtime"              # Standalone runtime for WebAssembly
 
-brew "pueue" #command-line task management tool for sequential and parallel execution of long-running tasks
-brew "wasmtime"   # standalone runtime for WebAssembly
-brew "sops"  # SOPS: Secrets OPerationS Simple And Flexible Tool For Managing Secrets                             
-brew "age"   # Simple, modern, secure file encryption                              
-brew "hyperfine" # Command-line benchmarking tool
-brew "btop" # htop ++ 
+# ==============================================================================
+# Developer Tools & Media Utilities
+# ==============================================================================
+brew "espeak-ng"              # Multi-language speech synthesizer
+brew "ffmpeg"                # Audio/video codec processing tool
+brew "gh"                    # GitHub CLI tool
+brew "ghostscript"           # PostScript and PDF interpreter
+brew "podman"                # OCI container and pod engine
 
+# ==============================================================================
+# AI Tools & Coding Assistants
+# ==============================================================================
+brew "aider"                 # AI pair programming tool in the terminal
+cask "claude"                # Claude desktop application
+cask "claude-code"           # Claude CLI developer assistant
+cask "chatgpt"               # ChatGPT desktop application
+cask "codex"                 # Codex CLI developer assistant
+cask "cmux"                  # Multi-agent terminal environment
+
+# ==============================================================================
+# Fonts
+# ==============================================================================
+cask "font-fira-code-nerd-font"
+
+# ==============================================================================
+# Casks: Development Tools & Containers
+# ==============================================================================
+cask "ghostty"               # GPU-accelerated, platform-native terminal
+cask "orbstack"              # Lightweight Docker Desktop alternative
+cask "podman-desktop"        # Graphical container & image manager
+cask "zed"                   # High-performance collaborative code editor
+
+# ==============================================================================
+# Casks: Desktop Utilities & System Control
+# ==============================================================================
+cask "alt-tab"               # Windows-style Alt-Tab window switcher
+cask "itsycal"               # Lightweight menu bar calendar
+cask "launchcontrol"         # GUI manager for macOS launchd services
+cask "raycast"               # Modular launcher and productivity tool
+cask "rectangle"             # Keyboard-driven window management
+cask "stats"                 # System performance monitor for menu bar
+
+# ==============================================================================
+# Casks: Productivity, Media & Organization
+# ==============================================================================
+cask "imageoptim"            # Image compression tool
+cask "logseq"                # Local-first knowledge base & outliner
+cask "mindwtr"               # GTD task and project manager
+cask "opensuperwhisper"      # On-device AI voice transcription
+
+# ==============================================================================
+# Casks: Networking, Security & Virtualization
+# ==============================================================================
+cask "antigravity"           # Network/VPN client
+cask "rustdesk"              # Open-source remote desktop client
+cask "tailscale-app"         # Mesh VPN for private network connectivity
+cask "utm"                   # Virtual machine host for macOS
+cask "zenmap"                # Official Nmap GUI security scanner
+
+# ==============================================================================
+# Mac App Store (MAS)
+# ==============================================================================
+mas "Patterns", id: 429449079 # Regex testing and debugging tool
+
+# ==============================================================================
+# Ecosystem Extensions (Cargo, Go, UV)
+# ==============================================================================
+cargo "zellij"               # Terminal multiplexer written in Rust
+go "cmd/go"                  # Go language toolchain
+go "cmd/gofmt"               # Go code formatter
+uv "graphifyy"               # Python package
+uv "ruff"                    # Fast Python linter/formatter
+
+# ==============================================================================
+# Disabled / Pending
+# ==============================================================================
+# cask "libreoffice"
+# cask "private-internet-access" # Issues installing via cask
+# cask "scribus"                 # Desktop publishing tool
+# cask "stremio"                # Requires manual approval due to gatekeeper signature
+# cask "visual-studio-code"
 {{ end -}}
