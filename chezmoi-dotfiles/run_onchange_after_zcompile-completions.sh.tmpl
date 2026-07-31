@@ -44,6 +44,9 @@ compiled=0
 skipped=0
 for root in "${fpath_roots[@]}"; do
   [[ -d "$root" ]] || continue
+  # Remove only malformed bytecode chains produced by older versions of this
+  # hook; keep the normal source-adjacent `.zwc` cache.
+  find "$root" -type f -name "*.zwc.zwc*" -delete 2>/dev/null || true
   while IFS= read -r -d '' f; do
     zwc="${f}.zwc"
     # Skip if the .zwc is already current.
@@ -56,7 +59,7 @@ for root in "${fpath_roots[@]}"; do
       echo "zcompile: $f -> zwc"
       compiled=$((compiled + 1))
     fi
-  done < <(find "$root" -type f \( -name "_*" -o -name "*.zsh" \) -print0 2>/dev/null)
+  done < <(find "$root" -type f \( -name "_*" -o -name "*.zsh" \) ! -name "*.zwc*" -print0 2>/dev/null)
 done
 
 echo "[zcompile] compiled=$compiled skipped=$skipped" >&2

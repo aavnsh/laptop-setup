@@ -675,5 +675,16 @@ _dotfiles_add_preexec _dotfiles_deferred_hydration
 
 fi
 
+# Store and retreive Bitwarden credentials
+# Command to store credentials in mac os key ring
+# security add-generic-password -a "$USER" -s "bitwarden-cli" -w
+#{{- if eq .chezmoi.os "darwin" -}}
+#    echo "bw darwin"
+#    {{- if lookPath "secrets" -}}
+#        export BW_SESSION=$(bw unlock $(security find-generic-password -a "$USER" -s "bitwarden-cli" -w) --raw)
+#        echo "bw..."
+#    {{- end -}}
+#{{- end -}}
+
 echo "zprof - disabled"
 # zprof

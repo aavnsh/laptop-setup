@@ -101,3 +101,14 @@ sourceDir = {{ $sourceDir | quote }}
     name = {{ $name | quote }}
     gpgPath = {{ $gpgPath | quote }}
     gpgSigningKey = {{ $gpgSigningKey | quote }}
+    profile = "laptop"
+    theme = "macos-ai-dark"
+
+[data.features]
+secrets = true
+
+[data.secrets]
+
+[data.secrets.policy]
+provider = "bitwarden"
+auto_load = true
