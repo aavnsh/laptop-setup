@@ -30,4 +30,7 @@ alias_wrapper() {
     builtin alias "$@"
   fi
 }
-alias alias=alias_wrapper
+# Keep the builtin `alias` command intact: generated alias layers are sourced
+# after this file and must be able to define aliases normally. Use `aliases`
+# for the interactive alias browser instead.
+alias aliases=alias_wrapper

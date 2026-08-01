@@ -12,6 +12,7 @@
 #   completion fragments: {{ joinPath .chezmoi.sourceDir "**" "completions" "*.zsh" | glob | toJson | sha256sum }}
 #   zshrc:                {{ include "dot_config/zsh/dot_zshrc.tmpl" | sha256sum }}
 #   options:              {{ include "dot_config/zsh/rc.d/30-options.zsh.tmpl" | sha256sum }}
+#   alias wrapper:        {{ include "dot_config/zsh/rc.d/99-alias-wrapper.zsh" | sha256sum }}
 #
 # Skip-rules:
 #   * Skipped on non-darwin / non-linux platforms.
@@ -31,6 +32,15 @@ fi
 if ! command -v zsh >/dev/null 2>&1; then
   echo "[zcompile] skipped (zsh not on PATH)" >&2
   exit 0
+fi
+
+# The alias wrapper runs before generated alias layers. If it changes, any
+# previously compiled alias layer may contain the old command shadowing and
+# must be rebuilt from source.
+alias_cache="${HOME}/.config/shell/90-ux-aliases.sh.zwc"
+alias_wrapper="${HOME}/.config/zsh/rc.d/99-alias-wrapper.zsh"
+if [[ -f "$alias_cache" && -f "$alias_wrapper" && "$alias_wrapper" -nt "$alias_cache" ]]; then
+  rm -f "$alias_cache"
 fi
 
 # User-managed completion source dirs (subset of fpath). Per-machine

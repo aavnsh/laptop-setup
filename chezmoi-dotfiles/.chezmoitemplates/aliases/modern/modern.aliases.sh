@@ -151,4 +151,5 @@ fi
 # Zellij (modern terminal workspace manager)
 if command -v zellij >/dev/null; then
   alias zj='zellij'
+  alias zja='zellij-agents'
 fi

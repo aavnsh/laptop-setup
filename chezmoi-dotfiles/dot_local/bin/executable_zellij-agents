@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+target_dir="${1:-$PWD}"
+target_dir="$(cd "$target_dir" && pwd)"
+tab_name="agents-$(basename "$target_dir")"
+layout_file="$(mktemp "${TMPDIR:-/tmp}/zellij-agents.XXXXXX")"
+trap 'rm -f "$layout_file"' EXIT
+
+escaped_dir="${target_dir//\\/\\\\}"
+escaped_dir="${escaped_dir//\"/\\\"}"
+cat >"$layout_file" <<EOF
+layout {
+  pane split_direction="horizontal" {
+    pane size=1 borderless=true {
+      plugin location="zellij:tab-bar"
+    }
+    pane split_direction="vertical" {
+      pane split_direction="horizontal" {
+        pane name="agent1" cwd="$escaped_dir" focus=true
+        pane name="agent2" cwd="$escaped_dir"
+      }
+      pane split_direction="horizontal" {
+        pane name="shell1" cwd="$escaped_dir"
+        pane name="shell2" cwd="$escaped_dir"
+      }
+    }
+    pane size=1 borderless=true {
+      plugin location="zellij:status-bar"
+    }
+  }
+}
+EOF
+
+if [[ -n "${ZELLIJ_SESSION_NAME:-}" ]]; then
+  exec zellij action new-tab --layout "$layout_file" --name "$tab_name" --cwd "$target_dir"
+else
+  exec zellij --session "$tab_name" --layout "$layout_file" --cwd "$target_dir"
+fi
