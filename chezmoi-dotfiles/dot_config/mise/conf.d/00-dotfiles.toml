@@ -51,7 +51,6 @@ zig = "latest"
 # CLI Tools
 atuin = "latest"
 bat = "latest"
-codex = "latest"
 eza = "latest"
 gping = "latest"
 ripgrep = "latest"
@@ -89,8 +88,15 @@ uv = "latest"
 "npm:@github/copilot" = "latest"
 # antigravity-cli (agy) is installed via native curl installer, not npm:
 # curl -fsSL https://antigravity.google/cli/install.sh | bash
-# codex provided by the native `codex` pin above; `npm:codex-cli` was an
-# unrelated legacy package (codex.js) that collided on the `codex` bin name.
+# codex intentionally NOT managed by mise: aqua's openai/codex registry
+# entry embeds OS/arch into the release version string itself (e.g.
+# "0.144.4-win32-x64" appears as its own entry in `mise ls-remote codex`,
+# not resolved via aqua's normal per-platform asset matching), so `latest`
+# picks whichever platform suffix sorts highest as a string rather than
+# the one matching this machine - on darwin-arm64 that 404s trying to
+# fetch a Windows release tag. Provided by Homebrew (arm64-native) instead.
+# `npm:codex-cli` was an unrelated legacy package (codex.js) that collided
+# on the `codex` bin name.
 # opencode provided by the native `opencode` pin in mise.toml; `npm:opencode-ai`
 # was a redundant duplicate using the broken npm optional-dep wrapper pattern.
 kiro-cli = "latest"
