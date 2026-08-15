@@ -110,6 +110,68 @@ dot_secrets_get_plain_enc() {
   age -d -i "$DOT_SECRETS_AGE_KEY" "$file" 2>/dev/null || return 1
 }
 
+# Bitwarden-backed provider — each secret is a Secure Note item named
+# "${DOT_SECRETS_SERVICE_PREFIX}.<key>", value in the notes field.
+# Requires `bw` and `jq`. Reuses BW_SESSION from the environment when
+# present (e.g. a shell already unlocked bw); otherwise unlocks lazily,
+# prompting interactively — never cached to disk.
+dot_secrets_bw_session() {
+  if [[ -n "${BW_SESSION:-}" ]]; then
+    printf '%s' "$BW_SESSION"
+    return 0
+  fi
+  command -v bw >/dev/null 2>&1 || {
+    echo "bw CLI not found" >&2
+    return 1
+  }
+  local status
+  status="$(bw status 2>/dev/null | jq -r '.status' 2>/dev/null)"
+  if [[ "$status" == "unauthenticated" ]]; then
+    bw login >&2 || return 1
+  fi
+  bw unlock --raw
+}
+
+dot_secrets_bw_item_name() {
+  printf '%s.%s' "$DOT_SECRETS_SERVICE_PREFIX" "$1"
+}
+
+dot_secrets_store_bitwarden() {
+  local key="$1" value="$2" session item_name existing_id encoded
+  command -v bw >/dev/null 2>&1 || {
+    echo "bw CLI not found" >&2
+    return 1
+  }
+  command -v jq >/dev/null 2>&1 || {
+    echo "jq not found" >&2
+    return 1
+  }
+  session="$(dot_secrets_bw_session)" || return 1
+  item_name="$(dot_secrets_bw_item_name "$key")"
+  existing_id="$(bw list items --search "$item_name" --session "$session" 2>/dev/null |
+    jq -r --arg n "$item_name" '.[] | select(.name==$n) | .id' | head -n1)"
+
+  if [[ -n "$existing_id" ]]; then
+    encoded="$(bw get item "$existing_id" --session "$session" |
+      jq --arg v "$value" '.notes = $v' | bw encode)"
+    bw edit item "$existing_id" "$encoded" --session "$session" >/dev/null
+  else
+    encoded="$(bw get template item --session "$session" |
+      jq --arg n "$item_name" --arg v "$value" \
+        '.type = 2 | .name = $n | .notes = $v | .secureNote = {type: 0}' | bw encode)"
+    bw create item "$encoded" --session "$session" >/dev/null
+  fi
+  bw sync --session "$session" >/dev/null 2>&1 || true
+}
+
+dot_secrets_get_bitwarden() {
+  local key="$1" session item_name
+  command -v bw >/dev/null 2>&1 || return 1
+  session="$(dot_secrets_bw_session)" || return 1
+  item_name="$(dot_secrets_bw_item_name "$key")"
+  bw get notes "$item_name" --session "$session" 2>/dev/null
+}
+
 dot_secrets_set() {
   local key="${1:-}" value="${2:-}" provider
   [[ -n "$key" ]] || return 1
@@ -118,6 +180,7 @@ dot_secrets_set() {
     macos-keychain) dot_secrets_store_macos "$key" "$value" ;;
     pass) dot_secrets_store_pass "$key" "$value" ;;
     plain-enc) dot_secrets_store_plain_enc "$key" "$value" ;;
+    bitwarden) dot_secrets_store_bitwarden "$key" "$value" ;;
     *)
       echo "No supported secrets provider detected." >&2
       return 1
@@ -137,6 +200,7 @@ dot_secrets_get() {
     macos-keychain) value="$(dot_secrets_get_macos "$key")" || rc=$? ;;
     pass) value="$(dot_secrets_get_pass "$key")" || rc=$? ;;
     plain-enc) value="$(dot_secrets_get_plain_enc "$key")" || rc=$? ;;
+    bitwarden) value="$(dot_secrets_get_bitwarden "$key")" || rc=$? ;;
     none)
       # No usable provider on this host — silent miss is wrong;
       # callers need to know whether to fall back.

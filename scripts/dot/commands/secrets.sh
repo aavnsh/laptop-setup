@@ -21,35 +21,26 @@ dot_data_file() {
   printf "%s\n" "$src_dir/.chezmoidata.toml"
 }
 
+# The [secrets.policy] the user actually sets lives in the
+# `[data.secrets.policy]` prompt data from .chezmoi.toml.tmpl, rendered
+# into ~/.config/chezmoi/chezmoi.toml — not the repo's static
+# .chezmoidata.toml. `chezmoi data` returns the fully merged, rendered
+# view (including any per-machine overrides), so read the policy from
+# there instead of re-parsing TOML by hand.
 dot_load_secrets_policy_env() {
-  local data_file provider auto_load
-  data_file="$(dot_data_file)"
-  [[ -f "$data_file" ]] || return 0
+  local policy provider auto_load
+  command -v chezmoi >/dev/null 2>&1 || return 0
+  policy="$(chezmoi data --format=json 2>/dev/null | jq -c '.secrets.policy // empty' 2>/dev/null)"
+  [[ -n "$policy" ]] || return 0
 
-  provider="$(awk -F'=' '
-    /^\[secrets\.policy\]/ {in_policy=1; next}
-    /^\[/ {if (in_policy) exit}
-    in_policy && $1 ~ /provider/ {
-      gsub(/["[:space:]]/, "", $2); print $2; exit
-    }
-  ' "$data_file")"
-  auto_load="$(awk -F'=' '
-    /^\[secrets\.policy\]/ {in_policy=1; next}
-    /^\[/ {if (in_policy) exit}
-    in_policy && $1 ~ /auto_load/ {
-      gsub(/[[:space:]]/, "", $2); print $2; exit
-    }
-  ' "$data_file")"
+  provider="$(printf '%s' "$policy" | jq -r '.provider // empty')"
+  auto_load="$(printf '%s' "$policy" | jq -r 'if .auto_load == true then "1" elif .auto_load == false then "0" else empty end')"
 
   if [[ -n "$provider" && -z "${DOTFILES_SECRETS_PROVIDER:-}" ]]; then
     export DOTFILES_SECRETS_PROVIDER="$provider"
   fi
   if [[ -n "$auto_load" && -z "${DOTFILES_SECRETS_AUTO_LOAD:-}" ]]; then
-    if [[ "$auto_load" == "true" ]]; then
-      export DOTFILES_SECRETS_AUTO_LOAD=1
-    else
-      export DOTFILES_SECRETS_AUTO_LOAD=0
-    fi
+    export DOTFILES_SECRETS_AUTO_LOAD="$auto_load"
   fi
 }
 
