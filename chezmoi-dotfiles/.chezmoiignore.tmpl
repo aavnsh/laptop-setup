@@ -95,8 +95,9 @@ lib/**
 .config/chezmoi/chezmoi.local.toml
 .config/git/config-work
 
-# Machine-specific SSH config (managed manually)
-.ssh/config
+# .ssh/config itself is now chezmoi-managed (age-encrypted source, see
+# private_dot_ssh/encrypted_config.age). .ssh/config.d stays
+# machine-specific and manually managed.
 .ssh/config.d
 .ssh/config.d/**
 
