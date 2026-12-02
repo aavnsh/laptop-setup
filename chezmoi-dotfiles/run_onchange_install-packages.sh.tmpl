@@ -2,5 +2,21 @@
 # Brewfile hash: {{ include "dot_Brewfile.tmpl" | sha256sum }}
 {{ if eq .chezmoi.os "darwin" -}}
 echo "🔄 Syncing Homebrew packages..."
-brew bundle --global
+# --no-upgrade: install anything missing, but don't force-upgrade formulae
+# that are already installed and working. On this Tier 3 (unsupported
+# macOS version) config, Homebrew has no bottles for current formula
+# versions, so an upgrade falls back to building from source — which
+# fails for several formulae against the installed Xcode/CLT. Tools
+# already installed stay on their current (working) version instead of
+# breaking the whole bundle run.
+#
+# HOMEBREW_BUNDLE_MAS_SKIP: mas's own jq-detection shim only checks
+# /usr/bin/jq (absent on macOS) and otherwise falls back to a bare `jq`
+# on PATH — but `brew bundle`'s internal subprocess runs with a stripped
+# PATH that excludes /opt/homebrew/bin, so `mas list` always fails with
+# "command not found: jq" there, even though jq is installed and mas
+# works fine run directly. Install/update MAS apps manually instead:
+#   mas install 429449079   # Patterns
+export HOMEBREW_BUNDLE_MAS_SKIP="Patterns"
+brew bundle --global --no-upgrade
 {{ end -}}

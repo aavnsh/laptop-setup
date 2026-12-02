@@ -1,5 +1,39 @@
 {{ if eq .chezmoi.os "darwin" -}}
 # ==============================================================================
+# brew vs mise — where does a new tool go?
+# ==============================================================================
+# mise (~/.config/mise/conf.d/00-dotfiles.toml) is the default for anything
+# it can install from a prebuilt binary: language runtimes/toolchains (node,
+# python, go, rust, ruby, java, deno, bun, zig) and CLI tools available via
+# its aqua/cargo/npm/ubi backends. Those backends fetch release binaries, so
+# they sidestep this machine's Tier 3 build problem below and update
+# independently of the OS toolchain. Prefer mise whenever it already has a
+# working package for the tool — don't add it here too (that duplication is
+# exactly what caused the "Upgrading X has failed!" cascade: brew tried to
+# rebuild mise-managed tools from source and failed).
+#
+# Add it here (brew) instead only when one of these holds:
+#   - It's a cask (GUI app) or a Mac App Store app (mas) — mise doesn't do
+#     either.
+#   - It's needed to bootstrap the system before mise exists, e.g. `chezmoi`
+#     itself.
+#   - mise has no working backend for it on this arch/OS. Check first
+#     (`mise registry <tool>`); if the only backend lacks an arm64 macOS
+#     binary (see the hyperfine note below) or needs a plugin that doesn't
+#     support this platform, it belongs in brew.
+#   - It needs brew-specific install options Homebrew tools rely on, e.g.
+#     `libpq`'s `link: true`, or it's a library other formulae link against.
+#
+# This machine is a Homebrew Tier 3 config (unsupported macOS version, see
+# `brew doctor`), so Homebrew ships no bottles for current formula versions
+# here — an upgrade falls back to compiling from source, which fails for
+# several formulae against the installed Xcode/CLT. That's why
+# run_onchange_install-packages.sh.tmpl runs `brew bundle --no-upgrade`:
+# already-installed brew formulae stay on their current working version
+# rather than being rebuilt. Keeping brew's footprint limited to the
+# categories above (vs. letting mise handle anything it can) is what keeps
+# that failure mode rare.
+# ==============================================================================
 # Taps (Third-Party Repositories)
 # ==============================================================================
 tap "anomalyco/tap"
@@ -10,32 +44,26 @@ tap "manaflow-ai/cmux"
 # ==============================================================================
 brew "fish"                  # User-friendly command-line shell
 brew "starship"              # Customizable cross-shell prompt
-brew "atuin"                 # SQLite-backed shell history search
-brew "zoxide"                # Smarter cd command with directory learning
+# atuin, zoxide: managed by mise (conf.d/00-dotfiles.toml), not brew
 
 # ==============================================================================
 # Modern CLI Utilities & Productivity
 # ==============================================================================
-brew "bat"                   # Enhanced cat clone with syntax highlighting
+# bat, eza, fd, fzf, ripgrep, yazi: managed by mise (conf.d/00-dotfiles.toml), not brew
 brew "btop"                  # Resource monitor with clean visual UI
-brew "chezmoi"               # Secure dotfile manager
-brew "eza"                   # Modern replacement for ls
-brew "fd"                    # Fast, user-friendly find alternative
-brew "fzf"                   # Command-line fuzzy finder
+brew "chezmoi"               # Secure dotfile manager (bootstrap; mise manages the rest)
 brew "gum"                   # Tool for interactive, styled shell scripts
 brew "htop"                  # Interactive process viewer
-brew "hyperfine"             # CLI benchmarking tool
+brew "hyperfine"             # CLI benchmarking tool (not mise: no arm64 aqua binary)
 brew "jq"                    # Lightweight JSON processor
 brew "just"                  # Command runner for repo scripts (.justfile)
 brew "lsd"                   # Colorful ls replacement with file icons
-brew "pueue"                 # Task manager for background/sequential jobs
-brew "ripgrep"               # Fast line-oriented regex search tool (rg)
-brew "yazi"                  # Blazing-fast terminal file manager
+# pueue: managed by mise (conf.d/00-dotfiles.toml), not brew
 
 # ==============================================================================
 # Security, Encryption & Database Tools
 # ==============================================================================
-brew "age"                   # Simple, modern, secure file encryption
+# age: managed by mise (conf.d/00-dotfiles.toml), not brew
 brew "gpg2"                  # GNU Privacy Guard for signing/encrypting
 brew "libpq", link: true     # Postgres C API library & client tools
 brew "sops"                  # Editor for encrypted secrets (SOPS)
@@ -44,7 +72,7 @@ brew "bitwarden-cli"         # bitwarden cli
 # ==============================================================================
 # Languages, Runtimes & Package Managers
 # ==============================================================================
-brew "bun"                   # Fast JS runtime, bundler, and package manager
+# bun, rust (cargo-binstall's toolchain): managed by mise, not brew
 brew "cargo-binstall"        # Fast binary installer for Cargo crates
 brew "cocoapods"             # Dependency manager for iOS/macOS Cocoa projects
 brew "uv"                    # Fast Python package installer and resolver
@@ -115,13 +143,12 @@ cask "zenmap"                # Official Nmap GUI security scanner
 mas "Patterns", id: 429449079 # Regex testing and debugging tool
 
 # ==============================================================================
-# Ecosystem Extensions (Cargo, Go, UV)
+# Ecosystem Extensions (UV)
 # ==============================================================================
-cargo "zellij"               # Terminal multiplexer written in Rust
-go "cmd/go"                  # Go language toolchain
-go "cmd/gofmt"               # Go code formatter
+# zellij, ruff: managed by mise (conf.d/00-dotfiles.toml), not brew/cargo/uv
+# go/rust toolchains: managed by mise; `go "cmd/go"`/`go "cmd/gofmt"` removed —
+# those are standard-library packages, not installable via `go install`
 uv "graphifyy"               # Python package
-uv "ruff"                    # Fast Python linter/formatter
 # Install directly as required python 3.13
 #uv "headroom-ai[all]"        # Compress LLM tool/RAG context to cut tokens
 
