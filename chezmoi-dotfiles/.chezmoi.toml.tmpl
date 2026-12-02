@@ -93,9 +93,25 @@ sourceDir = {{ $sourceDir | quote }}
 {{- end -}}
 
 # ==============================================================================
-# 5. EXPORTED DATA VARIABLES
+# 5. AGE ENCRYPTION DISCOVERY
+# ==============================================================================
+# Identity used to decrypt files added via `chezmoi add --encrypt`
+# (e.g. the age-encrypted ~/.ssh/config). The recipient below is the
+# matching public key — not secret, safe to commit. The private key
+# itself is never in this repo; restore it from its Bitwarden backup to
+# this path before the first `chezmoi apply` on a new machine.
+{{- $ageKeyPath := joinPath .chezmoi.homeDir ".config" "chezmoi" "key.txt" -}}
+{{- if stat $ageKeyPath -}}
+  {{- writeToStdout (printf "[INFO] Found age identity at: '%s'.\n" $ageKeyPath) -}}
+{{- else -}}
+  {{- writeToStdout (printf "[WARN] age identity not found at '%s' — encrypted files (e.g. ~/.ssh/config) will fail to decrypt until you restore it (e.g. from its Bitwarden backup) and re-run `chezmoi apply`.\n" $ageKeyPath) -}}
+{{- end -}}
+
+# ==============================================================================
+# 6. EXPORTED DATA VARIABLES
 # ==============================================================================
 sourceDir = {{ $sourceDir | quote }}
+encryption = "age"
 [data]
     email = {{ $email | quote }}
     name = {{ $name | quote }}
@@ -112,3 +128,7 @@ secrets = true
 [data.secrets.policy]
 provider = "bitwarden"
 auto_load = true
+
+[age]
+    identity = {{ $ageKeyPath | quote }}
+    recipient = "age1lnzrugzv809eka6ap72yfpfjm8wjgaqfz0y8cvnhn4sjk78rj9rs3a8fj6"
