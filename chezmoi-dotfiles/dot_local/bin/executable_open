@@ -4,7 +4,8 @@
 
 set -eu
 
-target="${1:-.}"
+[ "$#" -eq 0 ] && set -- .
+target="$1"
 
 # Helper for rich feedback if TTY is present
 log_info() {
@@ -15,13 +16,14 @@ log_info() {
   fi
 }
 
-log_info "$target"
+log_info "$*"
 
 case "$(uname -s)" in
   Darwin)
     # Use /usr/bin/open explicitly — otherwise this wrapper would recurse
-    # into itself via PATH lookup.
-    /usr/bin/open "$target"
+    # into itself via PATH lookup. Pass all args through so native flags
+    # (-a App, -R, -g, multiple files) keep working.
+    exec /usr/bin/open "$@"
     ;;
   Linux)
     if grep -qi microsoft /proc/version 2>/dev/null; then
