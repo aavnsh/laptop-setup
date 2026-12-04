@@ -1,0 +1,35 @@
+{{- if eq .chezmoi.os "darwin" -}}
+#!/usr/bin/env bash
+# Point Hammerspoon at the XDG config path so the chezmoi-managed
+# ~/.config/hammerspoon/init.lua is used instead of ~/.hammerspoon.
+# Re-runs when init.lua or the module list changes, and reloads the app.
+#
+# init.lua:        {{ include "dot_config/hammerspoon/init.lua" | sha256sum }}
+# tailscale_watch: {{ include "dot_config/hammerspoon/tailscale_watch.lua" | sha256sum }}
+# netwatch:        {{ include "dot_config/hammerspoon/netwatch.lua" | sha256sum }}
+# hotspot:         {{ include "dot_config/hammerspoon/hotspot.lua" | sha256sum }}
+# hotspot_core:    {{ include "dot_config/hammerspoon/hotspot_core.lua" | sha256sum }}
+# config:          {{ include "dot_config/hammerspoon/config.lua" | sha256sum }}
+# chezmoi_drift:   {{ include "dot_config/hammerspoon/chezmoi_drift.lua" | sha256sum }}
+# drift_core:      {{ include "dot_config/hammerspoon/drift_core.lua" | sha256sum }}
+# required_apps:   {{ include "dot_config/hammerspoon/required_apps.lua" | sha256sum }}
+# required_core:   {{ include "dot_config/hammerspoon/required_core.lua" | sha256sum }}
+# alert_core:      {{ include "dot_config/hammerspoon/alert_core.lua" | sha256sum }}
+# health:          {{ include "dot_config/hammerspoon/health.lua" | sha256sum }}
+# health_core:     {{ include "dot_config/hammerspoon/health_core.lua" | sha256sum }}
+# keep_awake:      {{ include "dot_config/hammerspoon/keep_awake.lua" | sha256sum }}
+# keepawake_core:  {{ include "dot_config/hammerspoon/keepawake_core.lua" | sha256sum }}
+# tailscale_core:  {{ include "dot_config/hammerspoon/tailscale_core.lua" | sha256sum }}
+# ssh_procs:       {{ include "dot_config/hammerspoon/ssh_procs.lua" | sha256sum }}
+
+set -euo pipefail
+
+defaults write org.hammerspoon.Hammerspoon MJConfigFile \
+  "${HOME}/.config/hammerspoon/init.lua"
+
+# Reload a running instance; harmless if Hammerspoon isn't running yet.
+if pgrep -xq Hammerspoon; then
+  /usr/bin/osascript -e 'tell application "Hammerspoon" to execute lua code "hs.reload()"' \
+    >/dev/null 2>&1 || true
+fi
+{{- end }}

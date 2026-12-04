@@ -6,15 +6,24 @@
 # Background: that warning means magicsock's IPv4 UDP receive loop died after a
 # rebind (sleep/wake, dock hot-plug, DHCP change). Peers then cannot complete
 # disco probes, so traffic stays on DERP relays. `tailscale down/up` does NOT
-# fix it; the network extension process has to be restarted. A stale extension
+# fix it; quitting and relaunching the app does, and if that is not enough the
+# network extension process has to be killed. A stale extension
 # from a previous version ("waiting to uninstall on reboot") is a likely cause
 # of recurrence and only a reboot clears it.
 #
 # Usage:
 #   dot-tailscale-doctor                diagnose only (read-only, no sudo)
-#   dot-tailscale-doctor --fix          restart the network extension if the
-#                                       stuck-socket warning is present
+#   dot-tailscale-doctor --fix          quit/relaunch Tailscale.app if the
+#                                       stuck-socket warning is present; falls
+#                                       back to killing the network extension
+#                                       (sudo) if the warning persists
 #   dot-tailscale-doctor --fix --force  restart even when nothing looks wrong
+#   dot-tailscale-doctor --fix --headless
+#                                       non-interactive, for background jobs:
+#                                       never escalates to sudo (it cannot
+#                                       prompt), skips the slow netcheck and
+#                                       peer probes, and exits 1 if the warning
+#                                       is still present after the relaunch
 #   dot-tailscale-doctor --peer NAME    peer to probe for direct vs DERP path
 #                                       (default: $TS_DOCTOR_PEER or erp-mini)
 #   dot-tailscale-doctor --help
@@ -30,10 +39,12 @@ set -euo pipefail
 
 APP="/Applications/Tailscale.app"
 APP_CLI="${APP}/Contents/MacOS/Tailscale"
+WRAPPER_CLI="/usr/local/bin/tailscale"
 EXT_PATTERN='io\.tailscale\.ipn\.mac[a-z]*\.network-extension'
 PEER="${TS_DOCTOR_PEER:-erp-mini}"
 DO_FIX=0
 FORCE=0
+HEADLESS=0
 PROBLEMS=0
 STUCK=0
 TS=""
@@ -55,13 +66,31 @@ bad() {
   PROBLEMS=$((PROBLEMS + 1))
 }
 
+# Prefer the wrapper the app installs. The app binary started directly from a
+# non-interactive parent (e.g. a GUI app's background task) takes the GUI path,
+# prints "The Tailscale GUI failed to start" and still exits 0; the wrapper
+# runs it as the CLI.
 find_cli() {
-  if [[ -x "$APP_CLI" ]]; then
+  if [[ -x "$WRAPPER_CLI" ]]; then
+    TS="$WRAPPER_CLI"
+  elif [[ -x "$APP_CLI" ]]; then
     TS="$APP_CLI"
   elif command -v tailscale >/dev/null 2>&1; then
     TS="$(command -v tailscale)"
   else
-    die "tailscale CLI not found (looked in ${APP_CLI} and PATH)"
+    die "tailscale CLI not found (looked in ${WRAPPER_CLI}, ${APP_CLI} and PATH)"
+  fi
+}
+
+# `tailscale status`, failing when the CLI could not actually run. The GUI-start
+# error above exits 0, so it is detected by its text and must never read as
+# healthy. Always prints the output.
+ts_status() {
+  local out rc=0
+  out="$("$TS" status 2>&1)" || rc=$?
+  printf '%s\n' "$out"
+  if ((rc != 0)) || grep -q 'GUI failed to start' <<<"$out"; then
+    return 1
   fi
 }
 
@@ -86,7 +115,7 @@ diagnose() {
 
   section "Tailscale daemon"
   echo "  $("$TS" version 2>&1 | head -1)"
-  out="$("$TS" status 2>&1)" || rc=$?
+  out="$(ts_status)" || rc=$?
   if ((rc != 0)); then
     bad "daemon not reachable: ${out%%$'\n'*}"
     return 0
@@ -160,10 +189,31 @@ diagnose() {
 wait_for_daemon() {
   local _
   for _ in $(seq 1 30); do
-    "$TS" status >/dev/null 2>&1 && return 0
+    ts_status >/dev/null 2>&1 && return 0
     sleep 1
   done
   return 1
+}
+
+# Poll until the daemon answers and no magicsock warning remains (max ~20s).
+wait_for_clear() {
+  local _ out
+  for _ in $(seq 1 20); do
+    if out="$(ts_status)" && ! grep -q 'MagicSock function .* not running' <<<"$out"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Quit and relaunch the app. Absolute paths: ~/.local/bin/open is a wrapper
+# that mangles -a, and plain `open -a Tailscale` has failed in some shells.
+relaunch_app() {
+  osascript -e 'tell application "Tailscale" to quit' >/dev/null 2>&1 || true
+  sleep 3
+  /usr/bin/open "$APP"
+  wait_for_daemon || die "daemon did not come back within 30s"
 }
 
 fix() {
@@ -178,24 +228,37 @@ fix() {
     return 0
   fi
 
-  section "Restarting network extension (sudo required)"
-  osascript -e 'quit app "Tailscale"' >/dev/null 2>&1 || true
-  sleep 2
-  # Resolve PIDs first: `sudo pkill -f <pattern>` would match its own argv.
-  pids="$(pgrep -f "$EXT_PATTERN" || true)"
-  if [[ -n "$pids" ]]; then
-    # shellcheck disable=SC2086 # intentional word-splitting of PID list
-    sudo kill $pids
-    sleep 3
-  else
-    warn "no running network extension found"
+  echo
+  echo "Restarting Tailscale: all tailnet connections drop for a few seconds."
+  section "Quit and relaunch Tailscale.app"
+  relaunch_app
+  if ! wait_for_clear; then
+    if ((HEADLESS)); then
+      # Headless cannot prompt for sudo, so do not escalate.
+      echo
+      echo "Warning persists after relaunch; sudo escalation skipped (--headless)."
+      return 1
+    fi
+    section "Warning persists; killing network extension (sudo required)"
+    # Resolve PIDs first: `sudo pkill -f <pattern>` would match its own argv.
+    pids="$(pgrep -f "$EXT_PATTERN" || true)"
+    if [[ -n "$pids" ]]; then
+      # shellcheck disable=SC2086 # intentional word-splitting of PID list
+      sudo kill $pids
+      sleep 3
+    else
+      warn "no running network extension found"
+    fi
+    relaunch_app
+    wait_for_clear || true
   fi
-  # Absolute path: ~/.local/bin/open is a wrapper that mangles -a.
-  /usr/bin/open -a Tailscale
-  wait_for_daemon || die "daemon did not come back within 30s"
-  sleep 5 # let magicsock rebind and peers re-probe
-
-  diagnose
+  if ((HEADLESS)); then
+    # Skip the slow netcheck/peer probes; the caller only needs the outcome.
+    diagnose quick
+  else
+    sleep 2 # let peers re-probe before reporting direct vs relay
+    diagnose
+  fi
   if ((PROBLEMS > 0)); then
     echo
     echo "Still unhealthy after restart. Reboot, then if it persists run"
@@ -208,6 +271,7 @@ while (($# > 0)); do
   case "$1" in
     --fix) DO_FIX=1 ;;
     --force) FORCE=1 ;;
+    --headless) HEADLESS=1 ;;
     --peer)
       (($# >= 2)) || die "--peer needs a name"
       PEER="$2"
