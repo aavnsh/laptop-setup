@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# dot-tailscale-doctor - diagnose and repair the macOS Tailscale
+# "MagicSock function ReceiveIPv4 is not running" health warning.
+#
+# Background: that warning means magicsock's IPv4 UDP receive loop died after a
+# rebind (sleep/wake, dock hot-plug, DHCP change). Peers then cannot complete
+# disco probes, so traffic stays on DERP relays. `tailscale down/up` does NOT
+# fix it; the network extension process has to be restarted. A stale extension
+# from a previous version ("waiting to uninstall on reboot") is a likely cause
+# of recurrence and only a reboot clears it.
+#
+# Usage:
+#   dot-tailscale-doctor                diagnose only (read-only, no sudo)
+#   dot-tailscale-doctor --fix          restart the network extension if the
+#                                       stuck-socket warning is present
+#   dot-tailscale-doctor --fix --force  restart even when nothing looks wrong
+#   dot-tailscale-doctor --peer NAME    peer to probe for direct vs DERP path
+#                                       (default: $TS_DOCTOR_PEER or erp-mini)
+#   dot-tailscale-doctor --help
+#
+# Exit status: 0 healthy, 1 problem found (or still present after --fix),
+# 2 usage or environment error.
+#
+# Tested with the standalone macOS build (io.tailscale.ipn.macsys). The App
+# Store build uses a different extension id that the pattern below also
+# matches, but that path is untested.
+
+set -euo pipefail
+
+APP="/Applications/Tailscale.app"
+APP_CLI="${APP}/Contents/MacOS/Tailscale"
+EXT_PATTERN='io\.tailscale\.ipn\.mac[a-z]*\.network-extension'
+PEER="${TS_DOCTOR_PEER:-erp-mini}"
+DO_FIX=0
+FORCE=0
+PROBLEMS=0
+STUCK=0
+TS=""
+
+usage() {
+  sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//; /^SPDX/d'
+}
+
+die() {
+  echo "dot-tailscale-doctor: $*" >&2
+  exit 2
+}
+
+section() { printf '\n== %s ==\n' "$*"; }
+ok() { printf '  [ ok ] %s\n' "$*"; }
+warn() { printf '  [warn] %s\n' "$*"; }
+bad() {
+  printf '  [FAIL] %s\n' "$*"
+  PROBLEMS=$((PROBLEMS + 1))
+}
+
+find_cli() {
+  if [[ -x "$APP_CLI" ]]; then
+    TS="$APP_CLI"
+  elif command -v tailscale >/dev/null 2>&1; then
+    TS="$(command -v tailscale)"
+  else
+    die "tailscale CLI not found (looked in ${APP_CLI} and PATH)"
+  fi
+}
+
+# Print the value of a "* Key: value" line from netcheck output ($1 = report,
+# $2 = key). Prints nothing when the key is absent.
+netcheck_field() {
+  sed -n "s/^[[:space:]]*\\* ${2}: *//p" <<<"$1"
+}
+
+zombie_extensions() {
+  local n
+  n="$(systemextensionsctl list 2>/dev/null |
+    grep -i tailscale | grep -c 'waiting to uninstall' || true)"
+  echo "${n:-0}"
+}
+
+# diagnose [quick]  - quick skips the slower netcheck and peer probes.
+diagnose() {
+  local quick="${1:-}" out rc=0 net field zombies pong last
+  PROBLEMS=0
+  STUCK=0
+
+  section "Tailscale daemon"
+  echo "  $("$TS" version 2>&1 | head -1)"
+  out="$("$TS" status 2>&1)" || rc=$?
+  if ((rc != 0)); then
+    bad "daemon not reachable: ${out%%$'\n'*}"
+    return 0
+  fi
+
+  if grep -q 'Health check' <<<"$out"; then
+    bad "health warnings reported:"
+    sed -n '/Health check/,$p' <<<"$out" | sed 's/^#/   /'
+    if grep -q 'MagicSock function .* not running' <<<"$out"; then
+      STUCK=1
+    fi
+  else
+    ok "no health warnings"
+  fi
+
+  zombies="$(zombie_extensions)"
+  if ((zombies > 0)); then
+    warn "${zombies} stale network extension(s) waiting to uninstall; reboot recommended"
+  else
+    ok "no stale network extensions"
+  fi
+
+  [[ "$quick" == "quick" ]] && return 0
+
+  section "Network (netcheck)"
+  net="$("$TS" netcheck 2>&1 || true)"
+  field="$(netcheck_field "$net" UDP)"
+  if [[ "$field" == "true" ]]; then
+    ok "UDP works"
+  else
+    bad "UDP: ${field:-unknown} (direct paths impossible)"
+  fi
+  field="$(netcheck_field "$net" MappingVariesByDestIP)"
+  if [[ "$field" == "true" ]]; then
+    warn "hard NAT (MappingVariesByDestIP: true); direct paths may fail"
+  else
+    ok "easy NAT (MappingVariesByDestIP: ${field:-unknown})"
+  fi
+  echo "  IPv4:         $(netcheck_field "$net" IPv4)"
+  echo "  PortMapping:  $(netcheck_field "$net" PortMapping)"
+  echo "  Nearest DERP: $(netcheck_field "$net" 'Nearest DERP')"
+
+  section "Path to peer: ${PEER}"
+  if ! grep -q "[[:space:]]${PEER}[[:space:]]" <<<"$out"; then
+    warn "peer not in tailnet status; skipping (set --peer or TS_DOCTOR_PEER)"
+  elif grep "[[:space:]]${PEER}[[:space:]]" <<<"$out" | grep -q 'offline'; then
+    warn "peer is offline; skipping"
+  else
+    pong="$("$TS" ping -c 5 --timeout 3s "$PEER" 2>&1 || true)"
+    last="$(grep '^pong' <<<"$pong" | tail -1 || true)"
+    if [[ -z "$last" ]]; then
+      bad "no reply from ${PEER}"
+    elif [[ "$last" == *"via DERP"* ]]; then
+      warn "relayed: ${last}"
+      echo "         (DERP is normal for far-apart peers; if the peer's own"
+      echo "          status is clean and this persists, check its firewall)"
+    else
+      ok "direct: ${last}"
+    fi
+  fi
+
+  if ((PROBLEMS > 0)); then
+    echo
+    echo "Result: ${PROBLEMS} problem(s) found."
+  else
+    echo
+    echo "Result: healthy."
+  fi
+}
+
+wait_for_daemon() {
+  local _
+  for _ in $(seq 1 30); do
+    "$TS" status >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+fix() {
+  local pids
+  [[ "$(uname -s)" == "Darwin" ]] || die "--fix is macOS only"
+  [[ -d "$APP" ]] || die "${APP} not found"
+
+  diagnose quick
+  if ((STUCK == 0 && FORCE == 0)); then
+    echo
+    echo "No stuck magicsock detected; nothing to fix (use --force to restart anyway)."
+    return 0
+  fi
+
+  section "Restarting network extension (sudo required)"
+  osascript -e 'quit app "Tailscale"' >/dev/null 2>&1 || true
+  sleep 2
+  # Resolve PIDs first: `sudo pkill -f <pattern>` would match its own argv.
+  pids="$(pgrep -f "$EXT_PATTERN" || true)"
+  if [[ -n "$pids" ]]; then
+    # shellcheck disable=SC2086 # intentional word-splitting of PID list
+    sudo kill $pids
+    sleep 3
+  else
+    warn "no running network extension found"
+  fi
+  # Absolute path: ~/.local/bin/open is a wrapper that mangles -a.
+  /usr/bin/open -a Tailscale
+  wait_for_daemon || die "daemon did not come back within 30s"
+  sleep 5 # let magicsock rebind and peers re-probe
+
+  diagnose
+  if ((PROBLEMS > 0)); then
+    echo
+    echo "Still unhealthy after restart. Reboot, then if it persists run"
+    echo "'tailscale bugreport' while the warning is showing and file it upstream."
+    return 1
+  fi
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --fix) DO_FIX=1 ;;
+    --force) FORCE=1 ;;
+    --peer)
+      (($# >= 2)) || die "--peer needs a name"
+      PEER="$2"
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[[ "$PEER" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid peer name: ${PEER}"
+find_cli
+
+if ((DO_FIX)); then
+  fix || exit 1
+else
+  diagnose
+fi
+exit $((PROBLEMS > 0 ? 1 : 0))
