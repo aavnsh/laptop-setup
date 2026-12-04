@@ -56,6 +56,35 @@ eq(core.cli_error(gui_fail) ~= nil, true, "GUI failure detected")
 eq(core.cli_error(status), nil, "real status is not an error")
 eq(core.cli_error(""), nil, "empty output is not this error")
 
+-- route_info / route_problem: parse `route -n get <ip>`
+local route_tunnel =
+	"   route to: 100.104.250.110\ndestination: 100.64.0.0\n       mask: 255.192.0.0\n  interface: utun20\n      flags: <UP,DONE,CLONING,STATIC>\n"
+local route_stray =
+	"   route to: 100.104.250.110\ndestination: 100.64.0.0\n       mask: 255.192.0.0\n    gateway: 192.168.8.1\n  interface: en0\n"
+local iface, gw = core.route_info(route_stray)
+eq(iface, "en0", "route_info interface")
+eq(gw, "192.168.8.1", "route_info gateway")
+eq(select(2, core.route_info(route_tunnel)), nil, "tunnel route has no gateway")
+eq(core.route_problem(route_tunnel, "100.104.250.110"), nil, "utun route is fine")
+eq(
+	core.route_problem(route_stray, "100.104.250.110"),
+	"100.104.250.110 routes out en0 via 192.168.8.1, not the Tailscale tunnel",
+	"stray en0 route flagged"
+)
+eq(
+	core.route_problem("  interface: en0\n", "100.64.0.5"),
+	"100.64.0.5 routes out en0, not the Tailscale tunnel",
+	"no gateway line"
+)
+eq(
+	core.route_problem("route: writing to routing socket: not in table\n", "100.64.0.5"),
+	"no route to 100.64.0.5",
+	"no route"
+)
+eq(core.route_problem("  interface: utun9x\n", "100.64.0.5") ~= nil, true, "utun-lookalike is not a tunnel")
+
+eq(core.route_summary(route_tunnel, "100.104.250.110"), "Route: 100.104.250.110 via utun20", "route summary")
+
 if failures > 0 then
 	print(failures .. " failure(s)")
 	os.exit(1)

@@ -81,6 +81,25 @@ local function report_ok(summary, details)
 	health.report("Tailscale", { state = "ok", summary = summary, details = details })
 end
 
+-- Does traffic to the peer actually enter the tunnel? `tailscale status` and
+-- `tailscale ping` go through the daemon and stay healthy even when the OS
+-- routes 100.64.0.0/10 out the physical interface (a stray static route), while
+-- ssh/vnc to the peer time out. cb(problem, summary): problem is nil when fine,
+-- summary is the detail line shown in the tray.
+local function check_route(status_output, cb)
+	local ip = tscore.peer_ip(status_output, config.tailscale_peer)
+	if not ip then
+		cb(nil, "Route: not checked (peer not listed)")
+		return
+	end
+	hs.task
+		.new("/sbin/route", function(_, stdout)
+			stdout = stdout or ""
+			cb(tscore.route_problem(stdout, ip), tscore.route_summary(stdout, ip))
+		end, { "-n", "get", ip })
+		:start()
+end
+
 -- Informational peer line (e.g. "erp-mini: online, direct"); never affects state.
 local function peer_line(status_output)
 	return tscore.peer_summary(status_output, config.tailscale_peer)
@@ -184,9 +203,33 @@ check = function()
 		end
 		local stuck = out:match(STUCK_PATTERN)
 		if not stuck then
-			log.i("tailscale healthy")
 			hs.settings.set(GAVE_UP_KEY, false)
-			report_ok("healthy", { peer_line(out) })
+			check_route(out, function(problem, route_line)
+				if problem then
+					log.w("tailscale route problem: " .. problem)
+					health.report("Tailscale", {
+						state = "fail",
+						summary = "traffic bypasses the tunnel",
+						details = {
+							problem,
+							"ssh/vnc to tailnet peers will time out; tailscale ping still works",
+							"fix: dot-tailscale-doctor --fix (needs sudo)",
+							peer_line(out),
+						},
+						actions = {
+							{
+								title = "Copy fix command",
+								fn = function()
+									hs.pasteboard.setContents("dot-tailscale-doctor --fix")
+								end,
+							},
+						},
+					})
+					return
+				end
+				log.i("tailscale healthy")
+				report_ok("healthy", { peer_line(out), route_line })
+			end)
 			return
 		end
 		log.i("magicsock stuck")
