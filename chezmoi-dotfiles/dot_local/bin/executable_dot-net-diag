@@ -1,0 +1,1123 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# dot-net-diag - network diagnostics for flaky Wi-Fi / phone hotspots.
+#
+# Runs a battery of checks (Wi-Fi link quality, gateway vs. internet latency,
+# DNS, MTU, captive portal, IPv4/IPv6, throughput, bufferbloat, sustained
+# drops), prints PASS/WARN/FAIL with a "likely cause" summary, and saves a
+# timestamped log + metrics file keyed by SSID so two hotspots can be compared.
+#
+# Usage:
+#   dot-net-diag                 full run (~3-4 min)
+#   dot-net-diag --quick         shorter run (~1 min, no traceroute)
+#   dot-net-diag --compare       compare the latest runs of the last two SSIDs
+#   dot-net-diag --help
+#
+# Works on macOS (bash 3.2+) and Linux. Missing tools are skipped, not fatal.
+
+set -uo pipefail
+
+VERSION="0.1.0"
+
+# ---------------------------------------------------------------------------
+# Defaults / options
+# ---------------------------------------------------------------------------
+SUSTAIN_SECS=60
+QUICK=0
+NO_LOAD=0
+NO_TRACE=0
+LABEL=""
+OUT_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dot/net-diag"
+COMPARE=0
+COMPARE_ARGS=()
+PUBLIC_V4_A="1.1.1.1"
+PUBLIC_V4_B="8.8.8.8"
+PUBLIC_NAME="www.google.com"
+DNS_TEST_NAMES="www.google.com www.youtube.com www.netflix.com www.apple.com"
+DL_URL="https://speed.cloudflare.com/__down?bytes=500000000"
+UL_URL="https://speed.cloudflare.com/__up"
+
+usage() {
+  cat <<EOF
+dot-net-diag v${VERSION} - troubleshoot buffering / flaky networks
+
+Usage: dot-net-diag [options]
+       dot-net-diag --compare [A B]
+
+Options:
+  -q, --quick           Short run: 20s sustained ping, skip traceroute
+  -d, --duration SECS   Sustained ping duration (default: ${SUSTAIN_SECS})
+  -l, --label NAME      Name for this network. Default: SSID plus the access
+                        point (BSSID) when visible, so mesh nodes that share
+                        one SSID are kept apart. Use this when macOS hides the
+                        SSID/BSSID, e.g. --label kitchen-node
+  -o, --out DIR         Where logs go (default: ${OUT_DIR})
+      --no-load         Skip throughput / bufferbloat tests (saves data)
+      --no-trace        Skip traceroute / mtr
+  -c, --compare [A B]   Compare two runs side by side. A and B may be labels
+                        (latest run for that network) or .metrics files.
+                        With no arguments, compares the latest run of the two
+                        most recently tested networks.
+  -h, --help            Show this help
+
+Typical workflow:
+  1. Join the "bad" hotspot:   dot-net-diag
+  2. Join the "good" hotspot:  dot-net-diag
+  3. Compare:                  dot-net-diag --compare
+
+Note: the load test downloads/uploads up to a few hundred MB on a fast link.
+Use --no-load on metered connections.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+  -q | --quick) QUICK=1 ;;
+  -d | --duration)
+    SUSTAIN_SECS="${2:?--duration needs a value}"
+    shift
+    ;;
+  -l | --label)
+    LABEL="${2:?--label needs a value}"
+    shift
+    ;;
+  -o | --out)
+    OUT_DIR="${2:?--out needs a value}"
+    shift
+    ;;
+  --no-load) NO_LOAD=1 ;;
+  --no-trace) NO_TRACE=1 ;;
+  -c | --compare)
+    COMPARE=1
+    shift
+    while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do
+      COMPARE_ARGS+=("$1")
+      shift
+    done
+    continue
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "Unknown option: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+  esac
+  shift
+done
+
+if [ "$QUICK" -eq 1 ]; then
+  [ "$SUSTAIN_SECS" -eq 60 ] && SUSTAIN_SECS=20
+  NO_TRACE=1
+fi
+
+# ---------------------------------------------------------------------------
+# UI helpers (colors only on a TTY, honours NO_COLOR)
+# ---------------------------------------------------------------------------
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_RED=$'\033[0;31m'
+  C_GRN=$'\033[0;32m'
+  C_YEL=$'\033[0;33m'
+  C_BLU=$'\033[0;34m'
+  C_DIM=$'\033[2m'
+  C_BLD=$'\033[1m'
+  C_RST=$'\033[0m'
+else
+  C_RED="" C_GRN="" C_YEL="" C_BLU="" C_DIM="" C_BLD="" C_RST=""
+fi
+
+ESC="$(printf '\033')"
+OS="$(uname -s)"
+TMPD="$(mktemp -d "${TMPDIR:-/tmp}/net-diag.XXXXXX")"
+LOG="$TMPD/run.log"
+METRICS="$TMPD/run.metrics"
+: >"$LOG"
+: >"$METRICS"
+BG_PIDS=()
+
+# shellcheck disable=SC2329 # invoked via trap
+cleanup() {
+  local p
+  for p in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  rm -rf "$TMPD"
+}
+trap cleanup EXIT
+trap 'echo; echo "Interrupted."; exit 130' INT TERM
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Print to screen and to the log (plain text in the log).
+say() {
+  printf '%s\n' "$*"
+  printf '%s\n' "$*" | sed "s/${ESC}\[[0-9;]*m//g" >>"$LOG"
+}
+# Log only (raw command output etc.)
+logonly() { printf '%s\n' "$*" >>"$LOG"; }
+logcmd() {
+  # logcmd <title> <cmd...> : run command, append output to log
+  local title="$1"
+  shift
+  {
+    echo "----- $title: $* -----"
+    "$@" 2>&1
+    echo
+  } >>"$LOG"
+}
+section() {
+  say ""
+  say "${C_BLU}==>${C_RST} ${C_BLD}$*${C_RST}"
+  logonly "=== $* ==="
+}
+info() { say "    ${C_DIM}$*${C_RST}"; }
+
+metric() { printf '%s=%s\n' "$1" "$2" >>"$METRICS"; }
+
+RESULTS=() # "STATUS|check|detail"
+record() {
+  # record PASS|WARN|FAIL|INFO|SKIP <check-id> <detail>
+  local st="$1" id="$2" detail="$3" col=""
+  case "$st" in
+  PASS) col="$C_GRN" ;;
+  WARN) col="$C_YEL" ;;
+  FAIL) col="$C_RED" ;;
+  *) col="$C_DIM" ;;
+  esac
+  RESULTS+=("$st|$id|$detail")
+  metric "status.$id" "$st"
+  say "    ${col}[$(printf '%-4s' "$st")]${C_RST} $(printf '%-22s' "$id") $detail"
+}
+status_of() {
+  local r
+  for r in ${RESULTS[@]+"${RESULTS[@]}"}; do
+    case "$r" in *"|$1|"*)
+      echo "${r%%|*}"
+      return
+      ;;
+    esac
+  done
+  echo "NONE"
+}
+
+# Float helpers
+fcmp() { awk -v a="$1" -v b="$2" "BEGIN{exit !(a $3 b)}"; } # fcmp a b '>'
+fnum() { [ -n "${1:-}" ] && awk -v x="$1" 'BEGIN{exit !(x+0==x)}'; }
+round() { awk -v x="$1" 'BEGIN{printf "%.0f", x}'; }
+
+# Grade a value: grade <value> <warn-threshold> <fail-threshold> (higher = worse)
+grade_hi() {
+  if ! fnum "$1"; then
+    echo FAIL
+  elif fcmp "$1" "$3" '>='; then
+    echo FAIL
+  elif fcmp "$1" "$2" '>='; then
+    echo WARN
+  else echo PASS; fi
+}
+# Lower = worse
+grade_lo() {
+  if ! fnum "$1"; then
+    echo FAIL
+  elif fcmp "$1" "$3" '<'; then
+    echo FAIL
+  elif fcmp "$1" "$2" '<'; then
+    echo WARN
+  else echo PASS; fi
+}
+worst() {
+  local s w=PASS
+  for s in "$@"; do
+    case "$s" in
+    FAIL) w=FAIL ;;
+    WARN) [ "$w" = PASS ] && w=WARN ;;
+    esac
+  done
+  echo "$w"
+}
+
+# Run a command with a hard time limit (macOS has no `timeout`).
+run_to() {
+  local secs="$1"
+  shift
+  if have timeout; then
+    timeout "$secs" "$@"
+    return $?
+  elif have gtimeout; then
+    gtimeout "$secs" "$@"
+    return $?
+  fi
+  "$@" &
+  local pid=$!
+  (
+    sleep "$secs"
+    kill "$pid" 2>/dev/null
+  ) >/dev/null 2>&1 &
+  local watcher=$!
+  wait "$pid" 2>/dev/null
+  local rc=$?
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  return $rc
+}
+
+slug() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9._-' '-' | sed 's/^-*//;s/-*$//'
+}
+
+# ---------------------------------------------------------------------------
+# Compare mode
+# ---------------------------------------------------------------------------
+resolve_run() {
+  # label or file -> metrics file path
+  local a="$1"
+  if [ -f "$a" ]; then
+    echo "$a"
+    return
+  fi
+  local d
+  d="$OUT_DIR/$(slug "$a")"
+  if [ -d "$d" ]; then
+    # shellcheck disable=SC2012
+    ls -1t "$d"/*.metrics 2>/dev/null | head -1
+  fi
+}
+
+do_compare() {
+  local a="" b=""
+  if [ "${#COMPARE_ARGS[@]}" -ge 2 ]; then
+    a="$(resolve_run "${COMPARE_ARGS[0]}")"
+    b="$(resolve_run "${COMPARE_ARGS[1]}")"
+  elif [ "${#COMPARE_ARGS[@]}" -eq 1 ]; then
+    echo "Give two labels/files, or none to auto-pick." >&2
+    exit 2
+  else
+    # Latest run from the two most recently tested networks
+    local dirs
+    # shellcheck disable=SC2012
+    dirs="$(ls -1t "$OUT_DIR"/*/*.metrics 2>/dev/null | while read -r f; do dirname "$f"; done | awk '!seen[$0]++' | head -2)"
+    local d1 d2
+    d1="$(echo "$dirs" | sed -n 1p)"
+    d2="$(echo "$dirs" | sed -n 2p)"
+    # shellcheck disable=SC2012
+    [ -n "$d1" ] && a="$(ls -1t "$d1"/*.metrics | head -1)"
+    # shellcheck disable=SC2012
+    [ -n "$d2" ] && b="$(ls -1t "$d2"/*.metrics | head -1)"
+  fi
+  if [ -z "$a" ] || [ -z "$b" ] || [ ! -f "$a" ] || [ ! -f "$b" ]; then
+    echo "Need two runs to compare (found: '${a:-none}', '${b:-none}')." >&2
+    echo "Run dot-net-diag on each hotspot first. Logs live in $OUT_DIR" >&2
+    exit 1
+  fi
+  echo "${C_BLD}A:${C_RST} $a"
+  echo "${C_BLD}B:${C_RST} $b"
+  echo
+  awk -F= -v red="$C_RED" -v grn="$C_GRN" -v yel="$C_YEL" -v rst="$C_RST" -v bld="$C_BLD" '
+    function col(s) { return s=="FAIL" ? red s rst : s=="WARN" ? yel s rst : s=="PASS" ? grn s rst : s }
+    FNR==NR { k=$1; sub(/^[^=]*=/, ""); A[k]=$0; if (!(k in seen)) { seen[k]=1; order[++n]=k }; next }
+    { k=$1; sub(/^[^=]*=/, ""); B[k]=$0; if (!(k in seen)) { seen[k]=1; order[++n]=k } }
+    END {
+      printf "%s%-26s %-24s %-24s%s\n", bld, "metric", "A", "B", rst
+      for (i=1;i<=n;i++) { k=order[i]; if (k ~ /^status\./) continue
+        a=(k in A)?A[k]:"-"; b=(k in B)?B[k]:"-"
+        mark=(a!=b)?"*":" "
+        printf "%-26s %-24s %-24s %s\n", k, substr(a,1,24), substr(b,1,24), mark }
+      printf "\n%s%-26s %-24s %-24s%s\n", bld, "check", "A", "B", rst
+      for (i=1;i<=n;i++) { k=order[i]; if (k !~ /^status\./) continue
+        a=(k in A)?A[k]:"-"; b=(k in B)?B[k]:"-"
+        pa=sprintf("%-24s", a); pb=sprintf("%-24s", b)
+        sub(a, col(a), pa); sub(b, col(b), pb)
+        printf "%-26s %s %s %s\n", substr(k,8), pa, pb, (a!=b)?"<- differs":"" }
+    }' "$a" "$b"
+  echo
+  echo "Rows marked '<- differs' are where the two networks behave differently;"
+  echo "that is usually where the buffering comes from. Full logs sit next to each .metrics file."
+}
+
+if [ "$COMPARE" -eq 1 ]; then
+  do_compare
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Ping helpers
+# ---------------------------------------------------------------------------
+PING6="ping6"
+have ping6 || PING6="ping -6"
+
+# ping_run <outfile> <target> <count> <interval> [6]
+ping_run() {
+  local out="$1" target="$2" count="$3" interval="$4" v6="${5:-}"
+  local deadline
+  deadline=$(awk -v c="$count" -v i="$interval" 'BEGIN{printf "%d", c*i+5}')
+  if [ -n "$v6" ]; then
+    if [ "$OS" = Darwin ]; then
+      # shellcheck disable=SC2086 # intentional split ("ping -6")
+      run_to "$deadline" $PING6 -c "$count" -i "$interval" "$target" >"$out" 2>&1
+    else
+      # shellcheck disable=SC2086
+      $PING6 -c "$count" -i "$interval" -w "$deadline" "$target" >"$out" 2>&1
+    fi
+  elif [ "$OS" = Darwin ]; then
+    ping -c "$count" -i "$interval" -t "$deadline" "$target" >"$out" 2>&1
+  else
+    ping -c "$count" -i "$interval" -w "$deadline" "$target" >"$out" 2>&1
+  fi
+}
+
+# ping_stats <file>  -> sets P_LOSS P_MIN P_AVG P_MAX P_JIT P_P95 P_RECV
+ping_stats() {
+  local f="$1" line
+  P_LOSS="" P_AVG="" P_MAX="" P_JIT="" P_P95="" P_RECV=0
+  P_LOSS="$(grep -Eo '[0-9.]+% packet loss' "$f" | head -1 | sed 's/%.*//')"
+  line="$(grep -E '(round-trip|rtt).*=' "$f" | head -1 | sed 's/.*= *//; s/ *ms.*//')"
+  if [ -n "$line" ]; then
+    P_AVG="$(echo "$line" | cut -d/ -f2)"
+    P_MAX="$(echo "$line" | cut -d/ -f3)"
+    P_JIT="$(echo "$line" | cut -d/ -f4)"
+  fi
+  P_RECV="$(grep -c 'time=' "$f" || true)"
+  if [ "${P_RECV:-0}" -gt 0 ]; then
+    P_P95="$(grep -Eo 'time=[0-9.]+' "$f" | cut -d= -f2 | sort -n |
+      awk '{v[NR]=$1} END{i=int(NR*0.95); if(i<1)i=1; print v[i]}')"
+  fi
+  [ -z "$P_LOSS" ] && P_LOSS=100
+}
+
+fmt_ping() {
+  if [ "${P_RECV:-0}" -gt 0 ]; then
+    printf 'loss %s%%, avg %sms, p95 %sms, max %sms, jitter %sms' \
+      "$P_LOSS" "$(round "$P_AVG")" "$(round "$P_P95")" "$(round "$P_MAX")" "$(round "$P_JIT")"
+  else
+    printf 'no replies (loss %s%%)' "$P_LOSS"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# 1. Interface / Wi-Fi
+# ---------------------------------------------------------------------------
+say "${C_BLD}dot-net-diag v${VERSION}${C_RST}  $(date '+%Y-%m-%d %H:%M:%S %Z')  ($OS)"
+logonly "host: $(uname -a)"
+
+section "Interface and Wi-Fi link"
+
+IFACE="" GATEWAY="" LOCAL_IP="" IF_MTU=""
+if [ "$OS" = Darwin ]; then
+  logcmd "default route" route -n get default
+  IFACE="$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')"
+  GATEWAY="$(route -n get default 2>/dev/null | awk '/gateway:/{print $2}')"
+  [ -n "$IFACE" ] && LOCAL_IP="$(ipconfig getifaddr "$IFACE" 2>/dev/null || true)"
+  [ -n "$IFACE" ] && IF_MTU="$(ifconfig "$IFACE" 2>/dev/null | awk '/mtu/{for(i=1;i<=NF;i++) if($i=="mtu") print $(i+1)}' | head -1)"
+else
+  logcmd "default route" ip route show default
+  IFACE="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+  GATEWAY="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
+  [ -n "$IFACE" ] && LOCAL_IP="$(ip -4 -o addr show dev "$IFACE" 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | head -1)"
+  [ -n "$IFACE" ] && IF_MTU="$(cat "/sys/class/net/$IFACE/mtu" 2>/dev/null || true)"
+fi
+
+if [ -z "$IFACE" ]; then
+  record FAIL route "No default route - not connected to any network"
+  say ""
+  say "Nothing else can be tested without a network. Connect and re-run."
+  exit 1
+fi
+record PASS route "iface $IFACE, ip ${LOCAL_IP:-?}, gateway ${GATEWAY:-?}, mtu ${IF_MTU:-?}"
+metric iface "$IFACE"
+metric gateway "${GATEWAY:-}"
+metric local_ip "${LOCAL_IP:-}"
+metric if_mtu "${IF_MTU:-}"
+
+SSID="" BSSID="" CHANNEL="" BAND="" WIDTH="" RSSI="" NOISE="" TXRATE="" PHY="" SECURITY="" IS_WIFI=0
+
+if [ "$OS" = Darwin ]; then
+  if have system_profiler; then
+    SP="$TMPD/sp.txt"
+    run_to 30 system_profiler SPAirPortDataType >"$SP" 2>/dev/null || true
+    cat "$SP" >>"$LOG"
+    # Parse the "Current Network Information" block for our interface.
+    CHANNEL_RAW=""
+    while IFS='|' read -r k v; do
+      case "$k" in
+      SSID) SSID="$v" ;;
+      PHY) PHY="$v" ;;
+      CHANNEL_RAW) CHANNEL_RAW="$v" ;;
+      SECURITY) SECURITY="$v" ;;
+      RSSI) RSSI="$v" ;;
+      NOISE) NOISE="$v" ;;
+      TXRATE) TXRATE="$v" ;;
+      esac
+    done < <(awk -v ifc="$IFACE" '
+      function trim(s){ sub(/^[ \t]+/,"",s); sub(/[ \t]+$/,"",s); return s }
+      function val(s){ sub(/^[^:]*: */,"",s); return trim(s) }
+      $0 ~ "^ *" ifc ":$" { inif=1; next }
+      inif && /^ *[a-z]+[0-9]+:$/ { inif=0 }
+      inif && /Current Network Information:/ { cur=1; getline; s=trim($0); sub(/:$/,"",s); print "SSID|" s; next }
+      inif && cur && /Other Local Wi-Fi Networks:/ { cur=0; inif=0 }
+      inif && cur && /PHY Mode:/ { print "PHY|" val($0) }
+      inif && cur && /Channel:/ { print "CHANNEL_RAW|" val($0) }
+      inif && cur && /Security:/ { print "SECURITY|" val($0) }
+      inif && cur && /Signal \/ Noise:/ { v=$0; sub(/.*Noise: */,"",v); split(v,a," "); print "RSSI|" a[1]; print "NOISE|" a[4] }
+      inif && cur && /Transmit Rate:/ { print "TXRATE|" val($0) }
+    ' "$SP")
+    if [ -n "${CHANNEL_RAW:-}" ]; then
+      CHANNEL="$(echo "$CHANNEL_RAW" | awk '{print $1}')"
+      BAND="$(echo "$CHANNEL_RAW" | grep -Eo '[0-9.]+ ?GHz' | head -1 | tr -d ' ')"
+      [ "$BAND" = "2GHz" ] && BAND="2.4GHz"
+      WIDTH="$(echo "$CHANNEL_RAW" | grep -Eo '[0-9]+ ?MHz' | head -1 | tr -d ' ')"
+    fi
+    [ -n "$RSSI$CHANNEL" ] && IS_WIFI=1
+  fi
+  # SSID is redacted on newer macOS without location permission; try fallbacks.
+  case "$SSID" in "" | *redacted*)
+    SSID="$(ipconfig getsummary "$IFACE" 2>/dev/null | awk -F' SSID : ' '/ SSID : /{print $2; exit}')"
+    ;;
+  esac
+  case "$SSID" in "" | *redacted*)
+    SSID="$(networksetup -getairportnetwork "$IFACE" 2>/dev/null | sed -n 's/^Current Wi-Fi Network: //p')"
+    ;;
+  esac
+  case "$SSID" in *redacted*) SSID="" ;; esac
+  # BSSID = MAC of the access point / mesh node we are attached to.
+  BSSID="$(ipconfig getsummary "$IFACE" 2>/dev/null | awk -F' BSSID : ' '/ BSSID : /{print $2; exit}')"
+  if ! echo "$BSSID" | grep -Eq '^([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}$' && have wdutil; then
+    # wdutil needs root; only try if sudo won't prompt
+    BSSID="$(sudo -n wdutil info 2>/dev/null | awk -F': ' '/^ *BSSID/{print $2; exit}')"
+  fi
+  # AWDL (AirDrop/Handoff) hops channels and causes periodic latency spikes.
+  AWDL="$(ifconfig awdl0 2>/dev/null | awk '/status:/{print $2}')"
+  metric awdl "${AWDL:-n/a}"
+else
+  if have iw && iw dev "$IFACE" link >/dev/null 2>&1; then
+    IWL="$(iw dev "$IFACE" link 2>/dev/null)"
+    logonly "$IWL"
+    if echo "$IWL" | grep -q 'Connected'; then
+      IS_WIFI=1
+      SSID="$(echo "$IWL" | sed -n 's/^[[:space:]]*SSID: //p')"
+      BSSID="$(echo "$IWL" | awk '/^Connected to/{print $3; exit}')"
+      FREQ="$(echo "$IWL" | awk '/freq:/{print int($2)}')"
+      RSSI="$(echo "$IWL" | awk '/signal:/{print $2}')"
+      TXRATE="$(echo "$IWL" | awk '/tx bitrate:/{print $3}')"
+      PHY="$(echo "$IWL" | grep -Eo '(HE|VHT|EHT|HT)-MCS' | head -1)"
+      WIDTH="$(echo "$IWL" | grep -Eo '[0-9]+MHz' | head -1)"
+      if [ -n "${FREQ:-}" ]; then
+        if [ "$FREQ" -lt 3000 ]; then
+          BAND="2.4GHz"
+          CHANNEL=$(((FREQ - 2407) / 5))
+        elif [ "$FREQ" -lt 5950 ]; then
+          BAND="5GHz"
+          CHANNEL=$(((FREQ - 5000) / 5))
+        else
+          BAND="6GHz"
+          CHANNEL=$(((FREQ - 5950) / 5))
+        fi
+      fi
+      NOISE="$(awk -v i="$IFACE:" '$1==i{gsub(/\./,"",$5); print $5}' /proc/net/wireless 2>/dev/null)"
+      case "$NOISE" in -256 | "" | 0) NOISE="" ;; esac
+    fi
+  elif have nmcli; then
+    NM="$(nmcli -t -e no -f active,bssid,ssid,chan,freq,signal,rate,security dev wifi 2>/dev/null | grep '^yes:' | head -1)"
+    logonly "nmcli: $NM"
+    if [ -n "$NM" ]; then
+      IS_WIFI=1
+      BSSID="$(echo "$NM" | cut -d: -f2-7)"
+      NM="$(echo "$NM" | cut -d: -f1,8-)"
+      SSID="$(echo "$NM" | cut -d: -f2)"
+      CHANNEL="$(echo "$NM" | cut -d: -f3)"
+      BAND="$(echo "$NM" | cut -d: -f4 | awk '{f=$1+0; print (f<3000)?"2.4GHz":(f<5950)?"5GHz":"6GHz"}')"
+      TXRATE="$(echo "$NM" | cut -d: -f6 | awk '{print $1}')"
+      SECURITY="$(echo "$NM" | cut -d: -f7)"
+      SIGPCT="$(echo "$NM" | cut -d: -f5)"
+      # nmcli gives %, approximate dBm
+      [ -n "$SIGPCT" ] && RSSI=$((SIGPCT / 2 - 100))
+    fi
+  fi
+fi
+
+echo "$BSSID" | grep -Eq '^([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}$' || BSSID=""
+BSSID="$(echo "$BSSID" | tr '[:upper:]' '[:lower:]')"
+# Mesh networks share one SSID across nodes, so key runs by SSID + node
+# (last 3 bytes of the BSSID) when the BSSID is visible.
+NODE=""
+[ -n "$BSSID" ] && NODE="$(echo "$BSSID" | awk -F: '{print $4 $5 $6}')"
+if [ -n "$LABEL" ]; then
+  NETNAME="$LABEL"
+elif [ -n "$SSID" ] && [ -n "$NODE" ]; then
+  NETNAME="$SSID-node-$NODE"
+elif [ -n "$SSID" ]; then
+  NETNAME="$SSID"
+elif [ "$IS_WIFI" -eq 0 ]; then
+  NETNAME="wired-$IFACE"
+else
+  NETNAME="unknown-ssid"
+fi
+metric network "$NETNAME"
+metric ssid "${SSID:-}"
+metric bssid "${BSSID:-}"
+
+if [ "$IS_WIFI" -eq 1 ]; then
+  info "SSID ${SSID:-<hidden by OS, use --label>}, node/BSSID ${BSSID:-<hidden>}, ${PHY:-?}, channel ${CHANNEL:-?} ${BAND:-} ${WIDTH:-}, ${SECURITY:-}"
+  metric band "${BAND:-}"
+  metric channel "${CHANNEL:-}"
+  metric width "${WIDTH:-}"
+  metric phy "${PHY:-}"
+  metric tx_rate_mbps "${TXRATE:-}"
+  metric rssi_dbm "${RSSI:-}"
+  metric noise_dbm "${NOISE:-}"
+
+  if fnum "$RSSI"; then
+    st=$(grade_lo "$RSSI" -65 -72)
+    record "$st" wifi_signal "RSSI ${RSSI} dBm (good > -65, poor < -72)"
+  else
+    record SKIP wifi_signal "signal strength unavailable"
+  fi
+  if fnum "$RSSI" && fnum "$NOISE"; then
+    SNR=$((RSSI - NOISE))
+    metric snr_db "$SNR"
+    record "$(grade_lo "$SNR" 25 15)" wifi_snr "SNR ${SNR} dB (noise ${NOISE} dBm; good > 25, poor < 15)"
+  fi
+  case "${BAND:-}" in
+  2.4*) record WARN wifi_band "2.4 GHz: crowded/slow. On iPhone turn OFF 'Maximize Compatibility' to get 5 GHz" ;;
+  5* | 6*) record PASS wifi_band "${BAND} channel ${CHANNEL:-?}" ;;
+  *) record SKIP wifi_band "band unknown" ;;
+  esac
+  if fnum "$TXRATE"; then
+    record "$(grade_lo "$TXRATE" 100 30)" wifi_txrate "link rate ${TXRATE} Mbps (this is the Wi-Fi hop only)"
+  fi
+else
+  record INFO wifi "not a Wi-Fi interface (or Wi-Fi details unavailable)"
+fi
+
+# DNS servers
+DNS_SERVERS=""
+if [ "$OS" = Darwin ]; then
+  logcmd "scutil --dns" scutil --dns
+  DNS_SERVERS="$(scutil --dns 2>/dev/null | awk '/^resolver #1/{r=1;next} /^resolver #/{r=0} r && /nameserver\[/{print $3}' | tr '\n' ' ')"
+else
+  if have resolvectl; then
+    DNS_SERVERS="$(resolvectl dns "$IFACE" 2>/dev/null | sed 's/^[^:]*: *//' | tr '\n' ' ')"
+  fi
+  if [ -z "${DNS_SERVERS// /}" ]; then
+    DNS_SERVERS="$(awk '/^nameserver/{print $2}' /etc/resolv.conf 2>/dev/null | tr '\n' ' ')"
+  fi
+fi
+DNS_SERVERS="${DNS_SERVERS%"${DNS_SERVERS##*[! ]}"}"
+info "DNS servers: ${DNS_SERVERS:-none found}"
+metric dns_servers "${DNS_SERVERS:-}"
+
+# ---------------------------------------------------------------------------
+# 2. Latency: gateway vs internet (the key split: Wi-Fi hop vs upstream)
+# ---------------------------------------------------------------------------
+section "Latency and loss (20 pings each)"
+
+GW_OK=NONE INET_OK=NONE
+if [ -n "$GATEWAY" ]; then
+  ping_run "$TMPD/gw.txt" "$GATEWAY" 20 0.2
+  cat "$TMPD/gw.txt" >>"$LOG"
+  ping_stats "$TMPD/gw.txt"
+  metric gw_loss_pct "$P_LOSS"
+  metric gw_avg_ms "$P_AVG"
+  metric gw_p95_ms "$P_P95"
+  metric gw_jitter_ms "$P_JIT"
+  if [ "${P_RECV:-0}" -eq 0 ]; then
+    record WARN gateway_ping "gateway $GATEWAY does not answer ping (some hotspots block it)"
+  else
+    GW_OK=$(worst "$(grade_hi "$P_LOSS" 1 5)" "$(grade_hi "$P_AVG" 20 60)" "$(grade_hi "$P_JIT" 15 40)")
+    record "$GW_OK" gateway_ping "$GATEWAY: $(fmt_ping)"
+  fi
+fi
+
+INET_AVG=""
+for tgt in "$PUBLIC_V4_A" "$PUBLIC_V4_B"; do
+  f="$TMPD/ping-$tgt.txt"
+  ping_run "$f" "$tgt" 20 0.2
+  cat "$f" >>"$LOG"
+  ping_stats "$f"
+  key="inet_$(echo "$tgt" | tr . _)"
+  metric "${key}_loss_pct" "$P_LOSS"
+  metric "${key}_avg_ms" "$P_AVG"
+  metric "${key}_jitter_ms" "$P_JIT"
+  if [ "${P_RECV:-0}" -eq 0 ]; then
+    st=FAIL
+    record FAIL "ping_$tgt" "no replies"
+  else
+    st=$(worst "$(grade_hi "$P_LOSS" 1 5)" "$(grade_hi "$P_AVG" 80 150)" "$(grade_hi "$P_JIT" 20 50)")
+    record "$st" "ping_$tgt" "$(fmt_ping)"
+    [ -z "$INET_AVG" ] && INET_AVG="$P_AVG"
+  fi
+  INET_OK=$(worst "$INET_OK" "$st")
+done
+[ "$INET_OK" = NONE ] && INET_OK=PASS
+metric inet_avg_ms "${INET_AVG:-}"
+
+# ---------------------------------------------------------------------------
+# 3. DNS resolution time per resolver
+# ---------------------------------------------------------------------------
+section "DNS resolution"
+
+dns_time() {
+  # dns_time <server|""> <name> -> prints ms or "fail"
+  local srv="$1" name="$2" out ms
+  if have dig; then
+    if [ -n "$srv" ]; then
+      out="$(dig +tries=1 +time=3 "@$srv" "$name" A 2>&1)"
+    else
+      out="$(dig +tries=1 +time=3 "$name" A 2>&1)"
+    fi
+    if echo "$out" | grep -q 'status: NOERROR'; then
+      ms="$(echo "$out" | awk '/Query time:/{print $4}')"
+      echo "${ms:-fail}"
+    else
+      echo fail
+    fi
+  elif have curl && [ -z "$srv" ]; then
+    # Fallback: system resolver timing via curl
+    ms="$(curl -s -o /dev/null --max-time 5 -w '%{time_namelookup}' "http://$name/" 2>/dev/null)"
+    if fnum "$ms" && fcmp "$ms" 0 '>'; then awk -v t="$ms" 'BEGIN{printf "%.0f", t*1000}'; else echo fail; fi
+  else
+    echo skip
+  fi
+}
+
+SYS_DNS="$(echo "$DNS_SERVERS" | awk '{print $1}')"
+DNS_WORST=PASS
+for spec in "system:$SYS_DNS" "cloudflare:1.1.1.1" "google:8.8.8.8"; do
+  label="${spec%%:*}"
+  srv="${spec#*:}"
+  # Without dig, only the system resolver can be timed (via curl)
+  if ! have dig && [ "$label" = system ]; then srv=""; fi
+  total=0 n=0 fails=0 times=""
+  for name in $DNS_TEST_NAMES; do
+    t="$(dns_time "$srv" "$name")"
+    [ "$t" = skip ] && break
+    if [ "$t" = fail ]; then
+      fails=$((fails + 1))
+      times="$times fail"
+    else
+      total=$((total + t))
+      n=$((n + 1))
+      times="$times ${t}ms"
+    fi
+  done
+  logonly "dns $label (${srv:-default}):$times"
+  if [ "$t" = skip ]; then
+    record SKIP "dns_$label" "dig not installed"
+    continue
+  fi
+  if [ "$n" -gt 0 ]; then
+    avg=$((total / n))
+    metric "dns_${label}_avg_ms" "$avg"
+    st=$(grade_hi "$avg" 100 300)
+    [ "$fails" -gt 0 ] && st=$(worst "$st" WARN)
+    [ "$fails" -ge 2 ] && st=FAIL
+    record "$st" "dns_$label" "${srv:-default} avg ${avg}ms, $fails/$((n + fails)) failed ($times )"
+  else
+    metric "dns_${label}_avg_ms" "fail"
+    st=FAIL
+    record FAIL "dns_$label" "${srv:-default}: all lookups failed"
+  fi
+  [ "$label" = system ] && DNS_WORST="$st"
+done
+
+# ---------------------------------------------------------------------------
+# 4. Captive portal / HTTP, IPv4 vs IPv6, HTTPS timing
+# ---------------------------------------------------------------------------
+section "HTTP, captive portal, IPv4/IPv6"
+
+if have curl; then
+  body="$(curl -s --max-time 6 http://captive.apple.com/hotspot-detect.html 2>/dev/null)"
+  code204="$(curl -s -o /dev/null --max-time 6 -w '%{http_code}' http://connectivitycheck.gstatic.com/generate_204 2>/dev/null)"
+  logonly "captive.apple.com body: $body"
+  logonly "generate_204 code: $code204"
+  if echo "$body" | grep -q Success || [ "$code204" = 204 ]; then
+    record PASS captive_portal "no captive portal / HTTP intercept"
+    metric captive no
+  else
+    if [ -z "$body" ] && { [ "$code204" = 000 ] || [ -z "$code204" ]; }; then
+      # No response at all: connection or DNS failure, not a login page.
+      record FAIL captive_portal "HTTP check got no response (DNS or connectivity failure, not necessarily a portal)"
+      metric captive no-response
+    else
+      record FAIL captive_portal "HTTP is being intercepted (captive portal / login page?) code=$code204"
+      metric captive yes
+    fi
+  fi
+
+  for fam in 4 6; do
+    r="$(curl -"$fam" -s -o /dev/null --max-time 10 \
+      -w '%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer}' \
+      "https://$PUBLIC_NAME/" 2>/dev/null)"
+    logonly "curl -$fam https://$PUBLIC_NAME/: $r"
+    code="$(echo "$r" | awk '{print $1}')"
+    if [ -n "$code" ] && [ "$code" != "000" ]; then
+      ttfb="$(echo "$r" | awk '{printf "%.0f", $5*1000}')"
+      tcp="$(echo "$r" | awk '{printf "%.0f", ($3-$2)*1000}')"
+      tls="$(echo "$r" | awk '{printf "%.0f", ($4-$3)*1000}')"
+      metric "https_v${fam}_ttfb_ms" "$ttfb"
+      record "$(grade_hi "$ttfb" 500 1500)" "https_ipv$fam" "tcp ${tcp}ms, tls ${tls}ms, first byte ${ttfb}ms"
+    else
+      metric "https_v${fam}_ttfb_ms" "fail"
+      if [ "$fam" = 6 ]; then
+        HAS_V6=""
+        if [ "$OS" = Darwin ]; then
+          HAS_V6="$(ifconfig "$IFACE" 2>/dev/null | awk '/inet6/ && !/fe80/ {print $2; exit}')"
+        else
+          HAS_V6="$(ip -6 -o addr show dev "$IFACE" scope global 2>/dev/null | head -1)"
+        fi
+        if [ -n "$HAS_V6" ]; then
+          record FAIL https_ipv6 "have a global IPv6 address but IPv6 HTTPS fails (broken IPv6 causes stalls)"
+        else
+          record INFO https_ipv6 "no IPv6 on this network (fine)"
+        fi
+      else
+        record FAIL https_ipv4 "HTTPS over IPv4 failed"
+      fi
+    fi
+  done
+else
+  record SKIP http "curl not installed"
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Path MTU (DF-bit ping binary search)
+# ---------------------------------------------------------------------------
+section "Path MTU"
+
+df_ping() {
+  # df_ping <payload-size> -> 0 if a DF packet of that size gets through
+  if [ "$OS" = Darwin ]; then
+    ping -c 1 -D -s "$1" -t 2 "$PUBLIC_V4_A" >/dev/null 2>&1
+  else
+    ping -c 1 -M "do" -s "$1" -W 2 "$PUBLIC_V4_A" >/dev/null 2>&1
+  fi
+}
+if df_ping 1472; then
+  PMTU=1500
+elif df_ping 1000; then
+  lo=1000 hi=1472
+  while [ $((hi - lo)) -gt 1 ]; do
+    mid=$(((lo + hi) / 2))
+    if df_ping "$mid"; then lo=$mid; else hi=$mid; fi
+  done
+  PMTU=$((lo + 28))
+else
+  PMTU=""
+fi
+metric path_mtu "${PMTU:-unknown}"
+if [ -z "$PMTU" ]; then
+  record SKIP path_mtu "could not measure (ICMP blocked?)"
+elif [ "$PMTU" -ge 1500 ]; then
+  record PASS path_mtu "1500"
+elif [ "$PMTU" -ge 1400 ]; then
+  record WARN path_mtu "$PMTU (normal-ish for cellular; if pages/streams stall mid-load, try MTU $PMTU)"
+else
+  record FAIL path_mtu "$PMTU (unusually low; large packets get dropped/fragmented)"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Route
+# ---------------------------------------------------------------------------
+if [ "$NO_TRACE" -eq 0 ]; then
+  section "Route to $PUBLIC_V4_A"
+  if have mtr && mtr --report -n -c 5 "$PUBLIC_V4_A" >"$TMPD/mtr.txt" 2>&1 && grep -q '|--' "$TMPD/mtr.txt"; then
+    cat "$TMPD/mtr.txt" >>"$LOG"
+    sed 's/^/    /' "$TMPD/mtr.txt"
+    record INFO route_trace "mtr report saved (look for loss that persists to the last hop)"
+  elif have traceroute; then
+    run_to 40 traceroute -n -q 1 -w 1 -m 15 "$PUBLIC_V4_A" >"$TMPD/tr.txt" 2>&1 || true
+    cat "$TMPD/tr.txt" >>"$LOG"
+    sed 's/^/    /' "$TMPD/tr.txt" | grep -v '^    traceroute'
+    hops="$(grep -cE '^ *[0-9]+ ' "$TMPD/tr.txt" || true)"
+    metric trace_hops "$hops"
+    record INFO route_trace "$hops hops (full output in log)"
+  else
+    record SKIP route_trace "no mtr/traceroute"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 7. Throughput and latency under load (bufferbloat)
+# ---------------------------------------------------------------------------
+DL="" UL="" BLOAT=""
+if [ "$NO_LOAD" -eq 0 ]; then
+  section "Throughput and latency under load (bufferbloat)"
+  NQ_DONE=0
+  if [ "$OS" = Darwin ] && have networkQuality; then
+    info "running networkQuality (~20s)..."
+    run_to 60 networkQuality -c >"$TMPD/nq.json" 2>"$TMPD/nq.err" || true
+    cat "$TMPD/nq.json" "$TMPD/nq.err" >>"$LOG"
+    nqget() { plutil -extract "$1" raw -o - "$TMPD/nq.json" 2>/dev/null; }
+    dlb="$(nqget dl_throughput)"
+    ulb="$(nqget ul_throughput)"
+    rpm="$(nqget responsiveness)"
+    base="$(nqget base_rtt)"
+    if fnum "$dlb"; then
+      NQ_DONE=1
+      DL="$(awk -v b="$dlb" 'BEGIN{printf "%.1f", b/1e6}')"
+      UL="$(awk -v b="${ulb:-0}" 'BEGIN{printf "%.1f", b/1e6}')"
+      if fnum "$rpm" && fcmp "$rpm" 0 '>'; then
+        loaded="$(awk -v r="$rpm" 'BEGIN{printf "%.0f", 60000/r}')"
+        base="${base:-${INET_AVG:-0}}"
+        BLOAT="$(awk -v l="$loaded" -v b="$base" 'BEGIN{d=l-b; if(d<0)d=0; printf "%.0f", d}')"
+        metric responsiveness_rpm "$(round "$rpm")"
+        info "responsiveness $(round "$rpm") RPM, idle RTT $(round "$base")ms, loaded RTT ${loaded}ms"
+      fi
+    fi
+  fi
+
+  if [ "$NQ_DONE" -eq 0 ] && [ "$OS" = Darwin ] && have networkQuality; then
+    info "networkQuality failed ($(head -1 "$TMPD/nq.err" 2>/dev/null | cut -c1-80)); falling back to curl"
+  fi
+  if [ "$NQ_DONE" -eq 0 ] && have curl; then
+    info "download test (~10s) with latency probe..."
+    ping_run "$TMPD/load-dl.txt" "$PUBLIC_V4_A" 40 0.25 &
+    BG_PIDS+=($!)
+    sleep 0.5
+    dls="$(curl -s -o /dev/null --max-time 10 -w '%{speed_download}' "$DL_URL" 2>/dev/null)"
+    wait "${BG_PIDS[${#BG_PIDS[@]} - 1]}" 2>/dev/null
+    ping_stats "$TMPD/load-dl.txt"
+    cat "$TMPD/load-dl.txt" >>"$LOG"
+    LOADED_DL="$P_AVG"
+    fnum "$dls" && DL="$(awk -v b="$dls" 'BEGIN{printf "%.1f", b*8/1e6}')"
+
+    info "upload test (~8s) with latency probe..."
+    ping_run "$TMPD/load-ul.txt" "$PUBLIC_V4_A" 32 0.25 &
+    BG_PIDS+=($!)
+    sleep 0.5
+    uls="$(head -c 40000000 /dev/zero | curl -s -o /dev/null --max-time 8 -w '%{speed_upload}' --data-binary @- "$UL_URL" 2>/dev/null)"
+    wait "${BG_PIDS[${#BG_PIDS[@]} - 1]}" 2>/dev/null
+    ping_stats "$TMPD/load-ul.txt"
+    cat "$TMPD/load-ul.txt" >>"$LOG"
+    LOADED_UL="$P_AVG"
+    fnum "$uls" && UL="$(awk -v b="$uls" 'BEGIN{printf "%.1f", b*8/1e6}')"
+
+    if fnum "${INET_AVG:-}"; then
+      BLOAT="$(awk -v a="${LOADED_DL:-0}" -v b="${LOADED_UL:-0}" -v i="$INET_AVG" \
+        'BEGIN{m=(a>b)?a:b; d=m-i; if(d<0)d=0; printf "%.0f", d}')"
+      info "idle $(round "$INET_AVG")ms, loaded down $(round "${LOADED_DL:-0}")ms, loaded up $(round "${LOADED_UL:-0}")ms"
+    fi
+  fi
+
+  metric download_mbps "${DL:-}"
+  metric upload_mbps "${UL:-}"
+  metric bufferbloat_ms "${BLOAT:-}"
+  if fnum "$DL" && fcmp "$DL" 0.05 '<'; then
+    record WARN download "test transferred nothing (usually DNS/connectivity failure, not a slow link; see DNS results)"
+    DL=""
+    metric download_mbps "failed"
+  elif fnum "$DL"; then
+    record "$(grade_lo "$DL" 15 5)" download "${DL} Mbps (HD video needs ~5, 4K ~25)"
+  else
+    record SKIP download "throughput test failed or unavailable"
+  fi
+  fnum "$UL" && record "$(grade_lo "$UL" 3 1)" upload "${UL} Mbps"
+  if fnum "$BLOAT"; then
+    record "$(grade_hi "$BLOAT" 60 200)" bufferbloat "+${BLOAT}ms latency when the link is busy (good < 60)"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 8. Sustained ping (catch periodic stalls / drops)
+# ---------------------------------------------------------------------------
+section "Sustained ping (${SUSTAIN_SECS}s, gateway + internet in parallel)"
+info "leave the laptop alone; play the problem video in a browser now if you want to stress it"
+
+SCOUNT=$((SUSTAIN_SECS * 2))
+SUS_GW_PID=""
+if [ -n "$GATEWAY" ]; then
+  ping_run "$TMPD/sus-gw.txt" "$GATEWAY" "$SCOUNT" 0.5 &
+  SUS_GW_PID=$!
+  BG_PIDS+=("$SUS_GW_PID")
+fi
+ping_run "$TMPD/sus-inet.txt" "$PUBLIC_V4_A" "$SCOUNT" 0.5 &
+SUS_IN_PID=$!
+BG_PIDS+=("$SUS_IN_PID")
+wait "$SUS_IN_PID" 2>/dev/null
+[ -n "$SUS_GW_PID" ] && wait "$SUS_GW_PID" 2>/dev/null
+
+# analyse_spikes <file> -> "spikes=N periodic=S median=M gaps=G maxgap=X"
+analyse_spikes() {
+  grep -Eo 'icmp_seq=[0-9]+.*time=[0-9.]+' "$1" |
+    sed -E 's/icmp_seq=([0-9]+).*time=([0-9.]+)/\1 \2/' |
+    awk -v iv=0.5 '
+      { seq[NR]=$1; t[NR]=$2; s[NR]=$2 }
+      END {
+        n=NR; if (n==0) { print "spikes=0 periodic=- median=0 maxgap=0"; exit }
+        # median via insertion sort (n is small)
+        for (i=2;i<=n;i++){v=s[i];j=i-1;while(j>0&&s[j]>v){s[j+1]=s[j];j--}s[j+1]=v}
+        med=s[int((n+1)/2)]
+        thr=med*3; if (thr<med+50) thr=med+50
+        k=0; for (i=1;i<=n;i++) if (t[i]>thr) { k++; at[k]=seq[i]*iv }
+        # missing-seq gaps (dropped replies in a row)
+        maxgap=0; for (i=2;i<=n;i++){g=seq[i]-seq[i-1]-1; if(g>maxgap)maxgap=g}
+        per="-"
+        if (k>=3) { m=0; for(i=2;i<=k;i++){d[i]=at[i]-at[i-1]; m+=d[i]} m/=(k-1)
+          v=0; for(i=2;i<=k;i++) v+=(d[i]-m)^2; sd=sqrt(v/(k-1))
+          if (m>2 && sd < m*0.3) per=sprintf("%.0fs", m) }
+        printf "spikes=%d periodic=%s median=%.0f maxgap=%.1f\n", k, per, med, maxgap*iv
+      }'
+}
+
+SUS_SUMMARY=""
+for which in gw inet; do
+  f="$TMPD/sus-$which.txt"
+  [ -f "$f" ] || continue
+  cat "$f" >>"$LOG"
+  ping_stats "$f"
+  a="$(analyse_spikes "$f")"
+  logonly "spike analysis $which: $a"
+  spikes="$(echo "$a" | sed -E 's/.*spikes=([0-9]+).*/\1/')"
+  per="$(echo "$a" | sed -E 's/.*periodic=([^ ]+).*/\1/')"
+  maxgap="$(echo "$a" | sed -E 's/.*maxgap=([0-9.]+).*/\1/')"
+  metric "sustained_${which}_loss_pct" "$P_LOSS"
+  metric "sustained_${which}_p95_ms" "$P_P95"
+  metric "sustained_${which}_max_ms" "$P_MAX"
+  metric "sustained_${which}_spikes" "$spikes"
+  metric "sustained_${which}_periodic" "$per"
+  metric "sustained_${which}_longest_drop_s" "$maxgap"
+  if [ "${P_RECV:-0}" -eq 0 ]; then
+    if [ "$which" = gw ]; then
+      record WARN sustained_gateway "no replies"
+    else
+      record FAIL sustained_internet "no replies"
+    fi
+    continue
+  fi
+  spike_pct=$(awk -v s="$spikes" -v n="$P_RECV" 'BEGIN{printf "%.1f", (n>0)?s*100/n:0}')
+  st=$(worst "$(grade_hi "$P_LOSS" 1 3)" "$(grade_hi "$spike_pct" 3 10)" "$(grade_hi "$maxgap" 2 5)")
+  detail="$(fmt_ping); $spikes spikes"
+  [ "$per" != "-" ] && detail="$detail (periodic every ~$per)"
+  fcmp "$maxgap" 0 '>' && detail="$detail; longest dropout ${maxgap}s"
+  if [ "$which" = gw ]; then
+    record "$st" sustained_gateway "$detail"
+    SUS_GW_ST="$st"
+    SUS_GW_PER="$per"
+  else
+    record "$st" sustained_internet "$detail"
+    SUS_IN_ST="$st"
+    SUS_IN_PER="$per"
+  fi
+  SUS_SUMMARY="$SUS_SUMMARY $which:$st"
+done
+
+# ---------------------------------------------------------------------------
+# 9. Summary + likely causes
+# ---------------------------------------------------------------------------
+section "Summary for network: $NETNAME"
+
+n_pass=0 n_warn=0 n_fail=0
+for r in ${RESULTS[@]+"${RESULTS[@]}"}; do
+  case "${r%%|*}" in
+  PASS) n_pass=$((n_pass + 1)) ;;
+  WARN) n_warn=$((n_warn + 1)) ;;
+  FAIL) n_fail=$((n_fail + 1)) ;;
+  esac
+done
+say "    ${C_GRN}${n_pass} pass${C_RST}, ${C_YEL}${n_warn} warn${C_RST}, ${C_RED}${n_fail} fail${C_RST}"
+for r in ${RESULTS[@]+"${RESULTS[@]}"}; do
+  st="${r%%|*}"
+  rest="${r#*|}"
+  case "$st" in WARN | FAIL)
+    col="$C_YEL"
+    [ "$st" = FAIL ] && col="$C_RED"
+    say "    ${col}${st}${C_RST} ${rest%%|*}: ${rest#*|}"
+    ;;
+  esac
+done
+
+say ""
+say "${C_BLD}Likely causes${C_RST}"
+CAUSES=0
+cause() {
+  CAUSES=$((CAUSES + 1))
+  say "  ${CAUSES}. $*"
+}
+
+SIG_ST="$(status_of wifi_signal)"
+SNR_ST="$(status_of wifi_snr)"
+BAND_ST="$(status_of wifi_band)"
+GWP_ST="$(status_of gateway_ping)"
+SGW_ST="${SUS_GW_ST:-NONE}"
+SIN_ST="${SUS_IN_ST:-NONE}"
+LOCAL_BAD=$(worst "$GWP_ST" "$SGW_ST")
+[ "$LOCAL_BAD" = NONE ] && LOCAL_BAD=PASS
+UP_BAD=$(worst "$INET_OK" "$SIN_ST")
+[ "$UP_BAD" = NONE ] && UP_BAD=PASS
+
+if [ "$SIG_ST" = FAIL ] || [ "$SNR_ST" = FAIL ] || { [ "$SIG_ST" = WARN ] && [ "$LOCAL_BAD" != PASS ]; }; then
+  cause "Weak/noisy Wi-Fi signal to the access point (router/hotspot). Move closer or reduce obstructions; for a phone hotspot take it out of a pocket/bag."
+fi
+if [ "$LOCAL_BAD" != PASS ]; then
+  cause "The Wi-Fi hop to the gateway (router/hotspot) is unstable (latency/loss/jitter to it). Suspect radio interference on this channel, an overloaded or failing access point, or a mesh node handoff, not the ISP/carrier."
+fi
+if [ "$LOCAL_BAD" = PASS ] && [ "$UP_BAD" != PASS ]; then
+  cause "Wi-Fi hop to the gateway is fine but the internet side drops/jitters: ISP or upstream congestion, or on a phone hotspot weak cellular signal, a congested tower or carrier deprioritisation."
+fi
+if [ "$BAND_ST" = WARN ]; then
+  cause "Connected on 2.4 GHz (crowded; only channels 1/6/11 are clean). Prefer 5 GHz: on a router use a separate 5 GHz SSID/band steering; iPhone hotspot: turn off 'Maximize Compatibility'; Android: set hotspot band to 5 GHz."
+fi
+case "$(status_of bufferbloat)" in FAIL | WARN)
+  cause "Bufferbloat: latency rises by ${BLOAT}ms when the link is busy. Streams stall when the gateway's queue fills (common on cellular and cheap routers). Pause other downloads/cloud sync/updates while streaming."
+  ;;
+esac
+case "$(status_of download)" in FAIL | WARN)
+  cause "Low bandwidth (${DL} Mbps). If this is a phone hotspot check for Low Data Mode / data saver, a hotspot data cap that throttled you, or poor cellular signal (5G/LTE bars on the phone)."
+  ;;
+esac
+if [ "$DNS_WORST" != PASS ] && [ "$DNS_WORST" != NONE ]; then
+  cause "DNS is slow or failing (system resolver ${SYS_DNS:-?}). Every lookup stalls on its timeout, which looks like hangs/buffering. Check that resolver (Pi-hole/router?) or set DNS to 1.1.1.1 / 8.8.8.8 and re-test."
+fi
+case "$(status_of https_ipv6)" in FAIL)
+  cause "IPv6 is advertised but broken. Apps try IPv6 first and stall. Test with IPv6 set to 'Link-local only' for this network."
+  ;;
+esac
+case "$(status_of path_mtu)" in FAIL | WARN)
+  cause "Reduced path MTU (${PMTU}). Usually harmless, but if streams stall mid-transfer try lowering the interface MTU to ${PMTU}."
+  ;;
+esac
+case "$(status_of captive_portal)" in FAIL)
+  cause "HTTP is being intercepted (captive portal or carrier proxy). Open a browser and complete any sign-in page."
+  ;;
+esac
+if [ "$OS" = Darwin ] && [ "${AWDL:-}" = active ] &&
+  { [ "${SUS_GW_PER:--}" != "-" ] || [ "${SUS_IN_PER:--}" != "-" ] || [ "$LOCAL_BAD" != PASS ]; }; then
+  cause "AWDL (AirDrop/Handoff/Sidecar) is active while latency spikes or loss were seen. AWDL makes the Wi-Fi radio hop channels. Test by turning AirDrop off, or temporarily: sudo ifconfig awdl0 down (re-enable with 'up')."
+fi
+if [ "$CAUSES" -eq 0 ]; then
+  cause "No network fault detected on this run. If video still buffers only on this hotspot, the carrier is probably throttling video specifically (many hotspot plans cap video at 480p/~1.5 Mbps), or the problem is intermittent: re-run while it is buffering, and compare with the good hotspot."
+fi
+
+# ---------------------------------------------------------------------------
+# Save log + metrics keyed by network
+# ---------------------------------------------------------------------------
+STAMP="$(date '+%Y%m%d-%H%M%S')"
+DEST="$OUT_DIR/$(slug "$NETNAME")"
+[ -z "$(slug "$NETNAME")" ] && DEST="$OUT_DIR/unknown"
+metric timestamp "$STAMP"
+metric os "$OS"
+if mkdir -p "$DEST" 2>/dev/null; then
+  cp "$LOG" "$DEST/$STAMP.log"
+  sort "$METRICS" >"$DEST/$STAMP.metrics"
+  echo
+  echo "Saved: $DEST/$STAMP.log"
+  echo "       $DEST/$STAMP.metrics"
+  # shellcheck disable=SC2012
+  nets="$(ls -1 "$OUT_DIR" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "${nets:-0}" -ge 2 ]; then
+    echo "Compare with the other hotspot: dot-net-diag --compare"
+  else
+    echo "Next: join the other hotspot, run dot-net-diag again, then dot-net-diag --compare"
+  fi
+  if [ -z "$SSID" ] && [ -z "$LABEL" ] && [ "$IS_WIFI" -eq 1 ]; then
+    echo "Tip: macOS hid the SSID. Re-run with --label <name> so runs on different hotspots don't mix."
+  elif [ -z "$BSSID" ] && [ -z "$LABEL" ] && [ "$IS_WIFI" -eq 1 ]; then
+    echo "Tip: the access point's BSSID was hidden, so mesh nodes sharing this SSID look identical."
+    echo "     Use --label <node-name> per node, or run 'sudo -v' first so the script can read it via wdutil."
+  fi
+else
+  echo "Could not write to $OUT_DIR" >&2
+fi
+
+[ "$n_fail" -gt 0 ] && exit 1
+exit 0
