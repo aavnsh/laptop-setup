@@ -206,7 +206,11 @@ check_cmd() {
     return 0
   fi
   if command -v mise &>/dev/null; then
-    if mise ls --installed 2>/dev/null | grep -qE "($cmd|aqua:.*$cmd)"; then
+    # No `grep -q` on a pipe: its early exit SIGPIPEs mise, which under
+    # pipefail makes the pipeline fail even though a match was found.
+    local installed
+    installed="$(mise ls --installed 2>/dev/null || true)"
+    if grep -qE "($cmd|aqua:.*$cmd)" <<<"$installed"; then
       return 0
     fi
   fi
