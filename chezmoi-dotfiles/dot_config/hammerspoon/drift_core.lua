@@ -25,6 +25,33 @@ function M.parse_status(text)
 	return state
 end
 
+-- Splits drift by how dangerous it is:
+--   at_risk      edited on this machine AND `chezmoi apply` would change it
+--                (X and Y both set): an apply silently discards the local edit.
+--   edited_ok    edited on this machine but already equal to the target.
+--   pending_only source ahead of the destination; a plain `chezmoi apply`.
+function M.classify(state)
+	local pending_paths, risk_paths = {}, {}
+	for _, e in ipairs(state.pending) do
+		pending_paths[e.path] = true
+	end
+	local out = { at_risk = {}, edited_ok = {}, pending_only = {} }
+	for _, e in ipairs(state.edited) do
+		if pending_paths[e.path] then
+			risk_paths[e.path] = true
+			out.at_risk[#out.at_risk + 1] = e
+		else
+			out.edited_ok[#out.edited_ok + 1] = e
+		end
+	end
+	for _, e in ipairs(state.pending) do
+		if not risk_paths[e.path] then
+			out.pending_only[#out.pending_only + 1] = e
+		end
+	end
+	return out
+end
+
 -- Number of distinct paths with any drift.
 function M.count(state)
 	local seen, n = {}, 0

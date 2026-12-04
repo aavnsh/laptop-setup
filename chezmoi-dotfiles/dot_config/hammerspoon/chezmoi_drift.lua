@@ -90,7 +90,14 @@ local function alert_if_new()
 	hs.settings.set(ALERTED_KEY, { sig = sig, at = now })
 	local ok, err = pcall(function()
 		local lines = {}
-		for _, list in ipairs({ state.pending, state.edited }) do
+		local split = core.classify(state)
+		-- Local edits an apply would discard come first and are marked.
+		for _, e in ipairs(split.at_risk) do
+			if #lines < MAX_ALERT_LINES then
+				lines[#lines + 1] = string.format("⚠ EDITED HERE, apply overwrites  %s", e.path)
+			end
+		end
+		for _, list in ipairs({ split.edited_ok, split.pending_only }) do
 			for _, e in ipairs(list) do
 				if #lines < MAX_ALERT_LINES then
 					lines[#lines + 1] = string.format("%s  %s", core.label(e.code), e.path)
@@ -98,20 +105,20 @@ local function alert_if_new()
 			end
 		end
 		local n = core.count(state)
+		local risk = #split.at_risk
+		local title = string.format("Dotfiles drift: %d file(s)", n)
+		if risk > 0 then
+			title = string.format("⚠ Dotfiles: %d local edit(s) would be OVERWRITTEN by apply", risk)
+			lines[#lines + 1] = ""
+			lines[#lines + 1] = "Keep: chezmoi re-add <path>   Discard: chezmoi apply <path>"
+		end
 		if n > #lines then
 			lines[#lines + 1] = string.format("… and %d more", n - #lines)
 		end
 		local f = hs.screen.mainScreen():frame()
 		hs.focus()
 		-- hs.dialog.alert(x, y, callback, message, informativeText, button1, button2)
-		hs.dialog.alert(
-			f.x + (f.w - 420) / 2,
-			f.y + f.h / 4,
-			function() end,
-			string.format("Dotfiles drift: %d file(s)", n),
-			table.concat(lines, "\n"),
-			"OK"
-		)
+		hs.dialog.alert(f.x + (f.w - 420) / 2, f.y + f.h / 4, function() end, title, table.concat(lines, "\n"), "OK")
 	end)
 	if not ok then
 		-- Don't record an alert that was never shown.
@@ -128,17 +135,23 @@ local function render()
 		health.report("Dotfiles drift", { state = "ok", summary = "in sync" })
 		return
 	end
+	local split = core.classify(state)
 	local details = {}
-	add_section(details, "To apply", state.pending)
 	add_section(
 		details,
-		"Edited on this machine",
-		state.edited,
-		"an apply would overwrite these; re-add or revert by hand"
+		"⚠ OVERWRITE RISK: edited here, apply would discard",
+		split.at_risk,
+		"chezmoi re-add <path> to keep, chezmoi apply <path> to discard"
 	)
+	add_section(details, "Edited on this machine (already matches source)", split.edited_ok)
+	add_section(details, "To apply", split.pending_only)
+	local summary = string.format("%d file(s) differ", n)
+	if #split.at_risk > 0 then
+		summary = string.format("⚠ %d local edit(s) would be overwritten by apply (%d total)", #split.at_risk, n)
+	end
 	health.report("Dotfiles drift", {
 		state = "fail",
-		summary = string.format("%d file(s) differ", n),
+		summary = summary,
 		details = details,
 	})
 end

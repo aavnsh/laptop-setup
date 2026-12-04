@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2015-2026 Sebastien Rousseau
 # Dotfiles CLI - Diagnostics Commands
-# doctor, heal, health, rollback, drift, history, benchmark, verify, perf,
+# doctor, heal, health, rollback, drift, rdrift, history, benchmark, verify, perf,
 # scorecard, conflicts, locks, snapshot, load-bench, chaos, bundle, attest
 
 set -euo pipefail
@@ -80,6 +80,10 @@ cmd_drift() {
     exec bash "$src_dir/scripts/diagnostics/drift-dashboard.sh" "$@"
   fi
   exec chezmoi status "$@"
+}
+
+cmd_rdrift() {
+  run_script "scripts/diagnostics/rdrift.sh" "Reverse drift script" "$@"
 }
 
 cmd_history() {
@@ -186,6 +190,10 @@ case "${1:-}" in
   drift)
     shift
     cmd_drift "$@"
+    ;;
+  rdrift)
+    shift
+    cmd_rdrift "$@"
     ;;
   history)
     shift

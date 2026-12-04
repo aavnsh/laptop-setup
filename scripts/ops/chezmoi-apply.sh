@@ -43,6 +43,7 @@ Environment Variables:
   DOTFILES_CHEZMOI_KEEP_GOING=1   Continue on errors
   DOTFILES_NONINTERACTIVE=1       Skip interactive menus (AI provider installer)
   DOTFILES_INTERACTIVE_APPLY=1    Re-enable chezmoi overwrite prompts
+  DOTFILES_APPLY_OVERWRITE=1      Skip the reverse-drift guard (same as --force)
                                   (apply is unattended/--force by default)
   DOTFILES_ALIAS_STRICT_MODE=1    Run alias governance checks
   DOTFILES_SNAPSHOT_ON_APPLY=1    Create baseline snapshot (default)
@@ -90,6 +91,10 @@ has_flag() {
 # machine-specific tweaks in the unmanaged ~/.zshrc.local or
 # ~/.config/zsh/rc.d.local/*.zsh, which chezmoi never overwrites.
 # Opt back into chezmoi's prompts with DOTFILES_INTERACTIVE_APPLY=1.
+# Remember whether the user asked for --force themselves: the guard below
+# lets an explicit --force discard local edits, but not the injected one.
+_user_force=0
+has_flag "--force" && _user_force=1
 if [[ "${DOTFILES_INTERACTIVE_APPLY:-0}" != "1" ]] && ! has_flag "--force"; then
   args+=("--force")
 fi
@@ -164,6 +169,25 @@ if [[ "${DOTFILES_ALIAS_STRICT_MODE:-0}" == "1" ]]; then
     run_step "Alias governance (strict)" env DOTFILES_ALIAS_POLICY=strict bash "$governance_script"
   fi
 fi
+# Reverse-drift guard: the injected --force above would silently discard a
+# hand edit of a deployed file (e.g. `zed ~/.ssh/config`). Refuse instead,
+# unless the user passed --force or set DOTFILES_APPLY_OVERWRITE=1. A failing
+# check (exit 2) never blocks the apply; it only warns.
+if [[ "$_user_force" != "1" && "${DOTFILES_APPLY_OVERWRITE:-0}" != "1" ]]; then
+  _targets=()
+  for _a in "$@"; do
+    [[ "$_a" == -* ]] || _targets+=("$_a")
+  done
+  _rd_rc=0
+  bash "$SCRIPT_DIR/../diagnostics/rdrift.sh" ${_targets[@]+"${_targets[@]}"} || _rd_rc=$?
+  if [[ "$_rd_rc" == "1" ]]; then
+    ui_err "Apply aborted" "local edits would be overwritten; keep or discard them (see above), or use --force"
+    exit 1
+  elif [[ "$_rd_rc" != "0" ]]; then
+    ui_warn "Reverse-drift check" "failed (exit $_rd_rc); continuing"
+  fi
+fi
+
 run_step "Chezmoi apply" chezmoi apply "${args[@]}"
 
 if [[ "${DOTFILES_SNAPSHOT_ON_APPLY:-1}" = "1" ]]; then
@@ -182,7 +206,11 @@ check_cmd() {
     return 0
   fi
   if command -v mise &>/dev/null; then
-    if mise ls --installed 2>/dev/null | grep -qE "($cmd|aqua:.*$cmd)"; then
+    # No `grep -q` on a pipe: its early exit SIGPIPEs mise, which under
+    # pipefail makes the pipeline fail even though a match was found.
+    local installed
+    installed="$(mise ls --installed 2>/dev/null || true)"
+    if grep -qE "($cmd|aqua:.*$cmd)" <<<"$installed"; then
       return 0
     fi
   fi

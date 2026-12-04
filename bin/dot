@@ -213,6 +213,7 @@ Diagnostics|snapshot|Capture baseline system snapshot|Use before larger changes.
 Diagnostics|chaos|Simulate config corruption to test self-healing|Advanced validation path.
 Diagnostics|bundle|Create offline archive of dotfiles environment|Portable support artifact.
 Diagnostics|rollback|Rollback dotfiles to a previous state|Use after a bad apply.
+Diagnostics|rdrift|Reverse drift: hand edits that an apply would overwrite (--diff)|Run before apply; dot apply also refuses while any exist.
 Diagnostics|history|Shell history analysis|Inspect command usage patterns.
 Diagnostics|perf|Show performance mode and quick timing|Startup and shell timing surface.
 Diagnostics|metrics|Show recent observability metrics (JSONL)|Recent runtime events and counters.
@@ -472,6 +473,7 @@ attest|diagnostics
 attestation|diagnostics
 security-score|diagnostics
 drift|diagnostics
+rdrift|diagnostics
 intelligence|diagnostics
 conflicts|diagnostics
 locks|diagnostics

@@ -269,6 +269,9 @@ dot_command_summary() {
     drift)
       echo "Display detailed drift information."
       ;;
+    rdrift)
+      echo "Reverse drift: deployed files edited by hand that an apply would overwrite."
+      ;;
     history)
       echo "Analyze shell command history."
       ;;
