@@ -24,6 +24,14 @@ eq(#s.edited, 2, "two edited")
 eq(#s.pending, 1, "one pending")
 eq(core.count(s), 2, "distinct paths counted once")
 
+-- classify: MM is at risk; M-only edit and plain pending are not
+local c = core.classify(core.parse_status("MM .ssh/config\nM  a\n M b\n R run.sh\n"))
+eq(#c.at_risk, 1, "one at risk")
+eq(c.at_risk[1].path, ".ssh/config", "at-risk path")
+eq(#c.edited_ok, 1, "edit matching source is not at risk")
+eq(#c.pending_only, 2, "pending excludes at-risk path")
+eq(#core.classify(core.parse_status("")).at_risk, 0, "clean has no risk")
+
 -- Clean and junk
 eq(core.count(core.parse_status("")), 0, "empty is clean")
 eq(core.count(core.parse_status("\n\n")), 0, "blank lines ignored")
