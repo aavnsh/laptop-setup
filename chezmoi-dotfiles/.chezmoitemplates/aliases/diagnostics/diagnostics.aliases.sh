@@ -13,6 +13,10 @@ alias dotdoc-full='bash $HOME/.dotfiles/scripts/diagnostics/doctor.sh && echo "\
 alias drift='chezmoi verify'
 alias dot-drift='drift'
 
+# Reverse drift: hand-edited deployed files that an apply would overwrite
+alias rdrift='dot rdrift'
+alias dot-rdrift='rdrift'
+
 # Auto-Repair (Sync)
 alias heal='chezmoi apply --verbose'
 alias dot-heal='heal'
