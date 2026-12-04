@@ -73,4 +73,36 @@ function M.peer_ip(status, name)
 	return ip
 end
 
+-- Interface and gateway from `route -n get <ip>` output; nil for a missing
+-- field (e.g. "not in table" prints neither).
+function M.route_info(output)
+	return output:match("interface:%s*(%S+)"), output:match("gateway:%s*(%S+)")
+end
+
+-- Does traffic to `ip` (a peer's Tailscale address) leave through the tunnel?
+-- Returns nil when it does (any utun interface), else a one-line problem.
+--
+-- `tailscale ping` goes through the daemon, so it keeps working when the OS
+-- routes 100.64.0.0/10 elsewhere (e.g. a stray static route out en0): only
+-- ssh/vnc/anything that opens a socket times out. Status output alone looks
+-- healthy then, so this has to ask the routing table.
+function M.route_problem(output, ip)
+	local iface, gateway = M.route_info(output)
+	if not iface then
+		return string.format("no route to %s", ip)
+	end
+	if iface:match("^utun%d+$") then
+		return nil
+	end
+	local via = gateway and (" via " .. gateway) or ""
+	return string.format("%s routes out %s%s, not the Tailscale tunnel", ip, iface, via)
+end
+
+-- One-line detail for a passing route check, e.g. "Route: 100.64.0.5 via utun20".
+-- Only meaningful when route_problem returned nil.
+function M.route_summary(output, ip)
+	local iface = M.route_info(output)
+	return string.format("Route: %s via %s", ip, iface or "?")
+end
+
 return M
