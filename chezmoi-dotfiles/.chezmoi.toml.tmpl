@@ -129,6 +129,15 @@ secrets = true
 provider = "bitwarden"
 auto_load = true
 
+{{- if lookPath "zed" }}
+
+# `chezmoi edit` opens Zed and blocks until the tab is closed (needed so
+# encrypted files are re-encrypted after the edit).
+[edit]
+    command = "zed"
+    args = ["--wait"]
+{{- end }}
+
 [age]
     identity = {{ $ageKeyPath | quote }}
     recipient = "age1lnzrugzv809eka6ap72yfpfjm8wjgaqfz0y8cvnhn4sjk78rj9rs3a8fj6"
