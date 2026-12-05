@@ -9,7 +9,7 @@ import re
 import sys
 
 # Post-Phase-4b (v0.2.503): chezmoi source is under the subdir
-# named in .chezmoiroot (typically "defaults/"). Prefer the
+# named in .chezmoiroot (currently `chezmoi-dotfiles`). Prefer the
 # descended path; fall back to the old top-level layout for
 # backwards compatibility.
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))

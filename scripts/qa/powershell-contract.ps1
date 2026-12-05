@@ -16,7 +16,10 @@ $ErrorActionPreference = 'Stop'
 $Failures = New-Object System.Collections.Generic.List[string]
 
 $RepoRoot = if ($env:GITHUB_WORKSPACE) { $env:GITHUB_WORKSPACE } else { (Get-Location).Path }
-$ProfileSrc = Join-Path $RepoRoot 'defaults/dot_config/powershell/Microsoft.PowerShell_profile.ps1.tmpl'
+# Chezmoi source subdir named by .chezmoiroot (empty for a root-level layout).
+$ChezmoiRootFile = Join-Path $RepoRoot '.chezmoiroot'
+$ChezmoiSub = if (Test-Path $ChezmoiRootFile) { (Get-Content -Raw $ChezmoiRootFile).Trim() } else { '' }
+$ProfileSrc = Join-Path (Join-Path $RepoRoot $ChezmoiSub) 'dot_config/powershell/Microsoft.PowerShell_profile.ps1.tmpl'
 
 if (-not (Test-Path $ProfileSrc)) {
     Write-Output "FAIL: profile source not found at $ProfileSrc"

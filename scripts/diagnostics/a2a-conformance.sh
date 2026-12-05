@@ -7,6 +7,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
+# Chezmoi source subdir named by .chezmoiroot ("" for a root-level layout).
+CM_PREFIX="$(tr -d '[:space:]' 2>/dev/null <"$REPO_ROOT/.chezmoiroot" || true)"
+[[ -z "$CM_PREFIX" ]] || CM_PREFIX="$CM_PREFIX/"
 
 # shellcheck source=../../lib/dot/ui.sh
 source "$SCRIPT_DIR/../../lib/dot/ui.sh"
@@ -36,8 +39,8 @@ command -v jq >/dev/null 2>&1 || {
 
 a2a_card="$REPO_ROOT/.well-known/agent-card.json"
 legacy_doc="$REPO_ROOT/.well-known/agent.json"
-internal_card="$REPO_ROOT/defaults/dot_config/dotfiles/agent-card.json"
-agent_profiles="$REPO_ROOT/defaults/dot_config/dotfiles/agent-profiles.json"
+internal_card="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/agent-card.json"
+agent_profiles="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/agent-profiles.json"
 status="healthy"
 issues=()
 

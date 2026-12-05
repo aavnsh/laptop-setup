@@ -62,7 +62,7 @@ cmd_lint() {
     files+=("$src_dir/install.sh")
   fi
 
-  # Post-Phase-4b chezmoi-tracked content lives under defaults/.
+  # Post-Phase-4b chezmoi-tracked content lives under chezmoi-dotfiles/.
   local chezmoi_src
   chezmoi_src="$(resolve_chezmoi_source_dir)"
   [[ -z "$chezmoi_src" ]] && chezmoi_src="$src_dir"
