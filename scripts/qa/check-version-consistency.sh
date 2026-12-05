@@ -49,14 +49,18 @@ _log() { ((quiet)) || printf '%s\n' "$*"; }
 _err() { printf 'check-version-consistency: %s\n' "$*" >&2; }
 
 # ── Canonical version ──────────────────────────────────────────────────
-canonical="$(grep -E '^dotfiles_version[[:space:]]*=' defaults/.chezmoidata.toml |
+# Chezmoi source subdir named by .chezmoiroot ("" for a root-level layout).
+cm_prefix="$(tr -d '[:space:]' 2>/dev/null <.chezmoiroot || true)"
+[[ -z "$cm_prefix" ]] || cm_prefix="$cm_prefix/"
+chezmoidata="${cm_prefix}.chezmoidata.toml"
+canonical="$(grep -E '^dotfiles_version[[:space:]]*=' "$chezmoidata" |
   head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
 
 if [[ -z "$canonical" ]]; then
-  _err 'failed to read dotfiles_version from defaults/.chezmoidata.toml'
+  _err "failed to read dotfiles_version from $chezmoidata"
   exit 2
 fi
-_log "canonical: $canonical (defaults/.chezmoidata.toml)"
+_log "canonical: $canonical ($chezmoidata)"
 
 # ── Per-file expected-substring map ────────────────────────────────────
 # Each entry: PATH|MATCH_PATTERN|EXPECTED_STRING

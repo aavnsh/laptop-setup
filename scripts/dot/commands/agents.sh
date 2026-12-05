@@ -41,16 +41,19 @@ _agents_repo_root() {
   # we treat that as "not a match" and fall through to git, rather
   # than accepting the wrong candidate.
   local candidate=""
-  # Sanity probe: post-Phase-4b the data file lives at
-  # defaults/.chezmoidata.toml; older deployments kept it at the root.
+  # Sanity probe: the data file lives under the subdir named in
+  # .chezmoiroot; older deployments kept it at the root.
   _has_chezmoidata() {
-    [[ -f "$1/.chezmoidata.toml" || -f "$1/defaults/.chezmoidata.toml" ]]
+    local sub
+    sub="$(tr -d '[:space:]' 2>/dev/null <"$1/.chezmoiroot" || true)"
+    [[ -f "$1/.chezmoidata.toml" || (-n "$sub" && -f "$1/$sub/.chezmoidata.toml") ]]
   }
   if command -v chezmoi >/dev/null 2>&1; then
     candidate="$(chezmoi source-path 2>/dev/null || true)"
-    # chezmoi source-path returns defaults/ when .chezmoiroot is set;
+    # chezmoi source-path returns the .chezmoiroot subdir when it is set;
     # peel back one level so callers receive the actual repo root.
-    if [[ -n "$candidate" && -f "$candidate/.chezmoidata.toml" && "$(basename "$candidate")" == "defaults" ]]; then
+    if [[ -n "$candidate" && -f "$candidate/.chezmoidata.toml" &&
+      "$(tr -d '[:space:]' 2>/dev/null <"$(dirname "$candidate")/.chezmoiroot" || true)" == "$(basename "$candidate")" ]]; then
       candidate="$(dirname "$candidate")"
     fi
     if [[ -n "$candidate" ]] && ! _has_chezmoidata "$candidate"; then

@@ -13,6 +13,9 @@ trap 'set +u; rm -f "${_cleanup_files[@]}" 2>/dev/null; set -u' EXIT
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Chezmoi source subdir named by .chezmoiroot ("" for a root-level layout).
+CM_PREFIX="$(tr -d '[:space:]' 2>/dev/null <"$PROJECT_ROOT/.chezmoiroot" || true)"
+[[ -z "$CM_PREFIX" ]] || CM_PREFIX="$CM_PREFIX/"
 VERSION_PATTERN='[0-9]+\.[0-9]+\.[0-9]+'
 SED_VERSION_PATTERN='[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*'
 BACKUP_DIR="$PROJECT_ROOT/.version-sync-backup"
@@ -73,7 +76,7 @@ EXCLUDE_FILES=(
   "install/migrate/README.md"
   "install/README.md"
   "tools/README.md"
-  "defaults/README.md"
+  "${CM_PREFIX}README.md"
 
   # CI_COMPOSITES.md cites third-party action versions (e.g. v5.0.5),
   # not dotfiles_version. False-positive pattern match.
@@ -199,9 +202,9 @@ find_version_files() {
   # carry "current version" stamps that check-version-consistency.sh and
   # the test_version_consistency unit test enforce, so keep them in sync.
   echo "scripts/git-hooks/pre-commit-audit.sh" >>"$temp_file"
-  echo "defaults/.chezmoitemplates/README.md" >>"$temp_file"
-  echo "defaults/.chezmoitemplates/functions/README.md" >>"$temp_file"
-  echo "defaults/.chezmoitemplates/aliases/README.md" >>"$temp_file"
+  echo "${CM_PREFIX}.chezmoitemplates/README.md" >>"$temp_file"
+  echo "${CM_PREFIX}.chezmoitemplates/functions/README.md" >>"$temp_file"
+  echo "${CM_PREFIX}.chezmoitemplates/aliases/README.md" >>"$temp_file"
 
   # Remove duplicates and filter existing files
   sort -u "$temp_file" | while IFS= read -r file; do
@@ -495,9 +498,9 @@ main() {
   fi
 
   # Sync chezmoidata.toml (single source of truth for template files).
-  # Post-Phase-4b lives under defaults/ — kept old root location as a
+  # Lives under the .chezmoiroot subdir — kept old root location as a
   # fallback so this script is forward- and backward-compatible.
-  local chezmoidata="$PROJECT_ROOT/defaults/.chezmoidata.toml"
+  local chezmoidata="$PROJECT_ROOT/${CM_PREFIX}.chezmoidata.toml"
   [[ -f "$chezmoidata" ]] || chezmoidata="$PROJECT_ROOT/.chezmoidata.toml"
   if [[ -f "$chezmoidata" ]]; then
     if [[ "$dry_run" == "true" ]]; then
