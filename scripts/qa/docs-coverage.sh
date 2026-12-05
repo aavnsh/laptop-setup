@@ -5,13 +5,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# Chezmoi source subdir named by .chezmoiroot ("" for a root-level layout).
+CM_PREFIX="$(tr -d '[:space:]' 2>/dev/null <"$REPO_ROOT/.chezmoiroot" || true)"
+[[ -z "$CM_PREFIX" ]] || CM_PREFIX="$CM_PREFIX/"
 
 DOT_CLI="$REPO_ROOT/bin/dot"
 UTILS_DOC="$REPO_ROOT/docs/reference/UTILS.md"
 AI_DOC="$REPO_ROOT/docs/AI.md"
 SCRIPTS_DOC="$REPO_ROOT/docs/reference/SCRIPTS.md"
 ARCH_DOC="$REPO_ROOT/docs/architecture/ARCHITECTURE.md"
-FUNCTION_GROUPS_JSON="$REPO_ROOT/defaults/.chezmoitemplates/functions/groups.json"
+FUNCTION_GROUPS_JSON="$REPO_ROOT/${CM_PREFIX}.chezmoitemplates/functions/groups.json"
 MIN_DOCS_COVERAGE="${MIN_DOCS_COVERAGE:-100}"
 
 TOTAL_CHECKS=0

@@ -10,6 +10,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
+# Chezmoi source subdir named by .chezmoiroot ("" for a root-level layout).
+CM_PREFIX="$(tr -d '[:space:]' 2>/dev/null <"$REPO_ROOT/.chezmoiroot" || true)"
+[[ -z "$CM_PREFIX" ]] || CM_PREFIX="$CM_PREFIX/"
 # Export so child processes (the mcp-doctor subprocess below) inherit it
 # without the env-prefix dance that confuses shellcheck (SC2097/SC2098).
 export REPO_ROOT
@@ -73,14 +76,14 @@ platform_id="$(dot_platform_id)"
 host_os="$(dot_host_os)"
 arch="$(uname -m)"
 hostname_value="$(hostname 2>/dev/null || true)"
-agent_profile_file="$REPO_ROOT/defaults/dot_config/dotfiles/agent-profiles.json"
-agent_card_file="$REPO_ROOT/defaults/dot_config/dotfiles/agent-card.json"
+agent_profile_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/agent-profiles.json"
+agent_card_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/agent-card.json"
 agent_state_file="${AGENT_STATE_FILE:-$HOME/.config/dotfiles/agent-mode.env}"
-policy_bundles_file="$REPO_ROOT/defaults/dot_config/dotfiles/policy-bundles.json"
-model_registry_file="$REPO_ROOT/defaults/dot_config/dotfiles/model-registry.json"
-prompt_registry_file="$REPO_ROOT/defaults/dot_config/dotfiles/prompt-registry.json"
-mcp_policy_file="$REPO_ROOT/defaults/dot_config/dotfiles/mcp-policy.json"
-mcp_registry_file="$REPO_ROOT/defaults/dot_config/dotfiles/mcp-registry.json"
+policy_bundles_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/policy-bundles.json"
+model_registry_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/model-registry.json"
+prompt_registry_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/prompt-registry.json"
+mcp_policy_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/mcp-policy.json"
+mcp_registry_file="$REPO_ROOT/${CM_PREFIX}dot_config/dotfiles/mcp-registry.json"
 signing_format="$(git config --global gpg.format 2>/dev/null || echo ssh)"
 signing_key="$(git config --global user.signingkey 2>/dev/null || true)"
 allowed_signers="$(git config --global gpg.ssh.allowedSignersFile 2>/dev/null || echo "$HOME/.config/git/allowed_signers")"
@@ -95,7 +98,7 @@ if [[ -z "$current_profile" ]] && [[ -f "$agent_profile_file" ]]; then
   current_profile="$(jq -r '.defaultProfile // "ask"' "$agent_profile_file")"
 fi
 
-MCP_CONFIG="$REPO_ROOT/defaults/dot_config/claude/mcp_servers.json"
+MCP_CONFIG="$REPO_ROOT/${CM_PREFIX}dot_config/claude/mcp_servers.json"
 export MCP_CONFIG
 mcp_summary="$(bash "$REPO_ROOT/scripts/diagnostics/mcp-doctor.sh" --strict --json)"
 

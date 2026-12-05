@@ -93,12 +93,15 @@ cmd_docs() {
 
 cmd_learn() {
   local dot_bin
-  # Post-Phase-4b: dot_local/ lives under defaults/. Legacy layout
-  # (older deployments before .chezmoiroot activation) kept it at
-  # repo root — probe both.
-  dot_bin="$(dirname "${BASH_SOURCE[0]}")/../../../defaults/dot_local/bin"
+  # dot_local/ lives under the subdir named in .chezmoiroot. Older
+  # deployments (before .chezmoiroot activation) kept it at the repo
+  # root — probe both.
+  local repo cm_sub
+  repo="$(dirname "${BASH_SOURCE[0]}")/../../.."
+  cm_sub="$(tr -d '[:space:]' 2>/dev/null <"$repo/.chezmoiroot" || true)"
+  dot_bin="$repo/$cm_sub/dot_local/bin"
   [[ -f "$dot_bin/executable_tour" ]] ||
-    dot_bin="$(dirname "${BASH_SOURCE[0]}")/../../../dot_local/bin"
+    dot_bin="$repo/dot_local/bin"
   if [ -f "$dot_bin/executable_tour" ]; then
     exec bash "$dot_bin/executable_tour" "$@"
   fi

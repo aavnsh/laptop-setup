@@ -30,13 +30,11 @@ else {
     (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 }
 
-# Post-Phase-4b (v0.2.503) .chezmoidata.toml ships under defaults/.
-# Probe defaults/ first; fall back to legacy root location for older
-# deployments that pre-date the .chezmoiroot activation.
-$script:DataFile = Join-Path $script:RepoRoot 'defaults/.chezmoidata.toml'
-if (-not (Test-Path $script:DataFile)) {
-    $script:DataFile = Join-Path $script:RepoRoot '.chezmoidata.toml'
-}
+# .chezmoidata.toml lives under the subdir named in .chezmoiroot. Without
+# that file (older deployments) it sits at the repo root.
+$script:ChezmoiRootFile = Join-Path $script:RepoRoot '.chezmoiroot'
+$script:ChezmoiSub = if (Test-Path $script:ChezmoiRootFile) { (Get-Content -Raw $script:ChezmoiRootFile).Trim() } else { '' }
+$script:DataFile = Join-Path (Join-Path $script:RepoRoot $script:ChezmoiSub) '.chezmoidata.toml'
 
 # Helpers ---------------------------------------------------------------------
 
