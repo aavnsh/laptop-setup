@@ -85,7 +85,7 @@ run_script() {
   fi
   # Post-Phase-4b (v0.2.503) chezmoi-tracked content (dot_config/,
   # dot_local/, .chezmoitemplates/, …) lives under the subdir named
-  # in `.chezmoiroot` (typically `defaults/`). Try the chezmoi-source
+  # in `.chezmoiroot` (currently `chezmoi-dotfiles`). Try the chezmoi-source
   # path first, fall back to the repo root for scripts/ + lib/ + bin/
   # which stay at the root regardless.
   cm_src_dir="$(resolve_chezmoi_source_dir)"
@@ -112,7 +112,7 @@ require_source_dir() {
 
 ## resolve_chezmoi_source_dir — Print the path chezmoi treats as its
 ## source root. Post-Phase-4b (v0.2.503) this descends into the
-## subdir named in .chezmoiroot (typically "defaults"). For chezmoi-
+## subdir named in .chezmoiroot (currently `chezmoi-dotfiles`). For chezmoi-
 ## tracked content (.chezmoidata.toml, .chezmoitemplates/, dot_config/,
 ## etc.). For scripts/, lib/, tools/ at the repo root, use
 ## resolve_source_dir instead.

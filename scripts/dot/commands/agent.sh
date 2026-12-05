@@ -10,7 +10,7 @@ set -euo pipefail
 # These functions are sourced by meta.sh for dispatch.
 
 _agent_repo_root() {
-  # Post-Phase-4b: agent profile/card JSON ships under defaults/dot_config/.
+  # Post-Phase-4b: agent profile/card JSON ships under chezmoi-dotfiles/dot_config/.
   # Prefer the chezmoi source dir so callers can append dot_config/... directly.
   local dir
   dir="$(resolve_chezmoi_source_dir)"
@@ -406,7 +406,7 @@ EOF
       local a2a_card_file json_mode=0 validate_mode=0 strict_mode=0
       local repo_root
       # `.well-known/` is NOT chezmoi-tracked — it lives at the
-      # actual repo root, not the descended `defaults/` subdir.
+      # actual repo root, not the descended `chezmoi-dotfiles/` subdir.
       # Bypass `_agent_repo_root` (which descends) and read the
       # true root directly.
       repo_root="$(require_source_dir)"

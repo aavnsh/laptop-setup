@@ -37,8 +37,8 @@ resolve_source_dir() {
 
 src_dir=$(resolve_source_dir)
 
-# resolve_source_dir returns the repo root, but since the defaults/ reorg the
-# deployable tree lives under the .chezmoiroot subdir (defaults/). Descend
+# resolve_source_dir returns the repo root, but since the chezmoi-dotfiles/ reorg the
+# deployable tree lives under the .chezmoiroot subdir (chezmoi-dotfiles/). Descend
 # into it so paths like dot_config/... resolve. (Without this the mise lookup
 # below silently reported "config not found" on every run.)
 cm_src="$src_dir"
@@ -73,7 +73,7 @@ else
 fi
 
 ui_section "Node/Python pins"
-# Chezmoi-tracked files (dot_*) live under $cm_src (defaults/) post-
+# Chezmoi-tracked files (dot_*) live under $cm_src (chezmoi-dotfiles/) post-
 # Phase-4b, NOT at repo root. Using $src_dir here silently rendered
 # an empty section on every workstation.
 if [[ -f "$cm_src/dot_node-version" ]]; then
