@@ -30,7 +30,7 @@ resolve_source_dir() {
 
 # Descend into the chezmoi source subdir (per `.chezmoiroot`) if
 # present — post-Phase-4b (v0.2.503) the aliases + functions trees
-# live under `defaults/.chezmoitemplates/`, not at the repo root.
+# live under `chezmoi-dotfiles/.chezmoitemplates/`, not at the repo root.
 # See `resolve_chezmoi_source_dir` in lib/dot/utils.sh.
 resolve_chezmoi_source_dir() {
   local root="$1"
